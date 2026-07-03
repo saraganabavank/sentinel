@@ -80,58 +80,109 @@ bin/sentinelctl ask "..."
 - **Resource model + storage** (`internal/resource`, `internal/storage`): typed
   Get/Put/Delete/List/Watch over an etcd or in-memory backend, one file per kind
   (`LLMProvider`, `DataSource`, `Tool`, `Policy`, `Secret`, `AuditRecord`, `User`, `Role`).
+  `Policy` is scoped per-datasource (`PolicySpec{Role, AllowedDataSources
+  []DataSourceAccess{Name, AllowedTools, DeniedTools}}`), not a single global
+  allow/deny-tools list — needed because two different MCP servers can expose
+  tools with the same name. `Secret` has a redacting `String()` method so a
+  stray log line can never leak `Token`/`ClientKey`/`Password`.
 - **Controller framework** (`internal/workqueue`, `internal/informer`,
   `internal/controllers`): a deduplicating, heap-based-backoff work queue; a
   client-go-style local Indexer (list + watch + relist-on-failure + periodic
   resync); six controllers (Provider, Datasource, Tool, Policy, Secret, Audit)
   reconciling into runtime caches, run together by a `Manager` that's wired
-  into `runtime.Build`.
+  into `runtime.Build`. `DatasourceController` speaks real MCP (see below) for
+  `Type: mcp` datasources; `SecretController` re-reconciles dependent
+  DataSources on credential rotation with no restart needed.
+- **MCP client + registry** (`internal/mcp`): a Model Context Protocol client
+  (JSON-RPC 2.0 over HTTP, stdio, or SSE transport — SSE has no MCP-standard
+  wire format, so it's an honest fallback to HTTP semantics) plus a
+  thread-safe registry that discovers a datasource's tools once (at
+  reconcile time) and re-scopes them per request against the caller's role's
+  policy. Every tool call carries a `_sentinel` metadata block
+  (`tenant_id`/`user_id`/`request_id`) for governance and audit.
+- **Query classifier** (`internal/classifier`): classifies each `ask` as
+  knowledge / grounded / hybrid before planning — fast rule-based pass first,
+  optional LLM escalation only on low confidence, always falling back to the
+  rule result if the LLM call fails or replies unparseably. Purely
+  conversational or definitional questions never trigger a tool/MCP call.
 - **Admission pipeline** (`internal/admission`): Authentication → Authorization
   → Policy → RateLimit → PIIScanner → PromptBuilder, each a pluggable handler;
-  role-based masking (`internal/masking`) happens in PromptBuilder, before the
-  LLM ever sees the data.
+  role-based masking (`internal/masking`, handles both JSON objects and
+  arrays) happens before the LLM ever sees fetched data — native tool results
+  and MCP tool results both pass through it.
 - **Real LLM providers** (`internal/llm`): a generic OpenAI-chat-completions-
   compatible HTTP client, configured entirely from `LLMProviderSpec`
   (endpoint/method/authType/authHeader/timeout) — no per-provider code
   branches. Credentials are never stored in the spec, only a `secretRef`,
   resolved at reconcile time.
-- **Data plane** (`internal/dataplane`): planner selects a provider by name
-  from the runtime cache (falling back to a built-in "local" rule-based
-  provider), a deterministic permission engine checks the LLM's proposed tool
-  call against policy, the tool executor runs it, the response builder masks
-  the result by role.
+- **Data plane** (`internal/dataplane`): the planner builds its tool list
+  per-request from native tools plus whatever the caller's role's policy
+  allows on each connected MCP datasource, branching on the classifier's
+  result (knowledge queries skip tool-planning entirely; hybrid queries run a
+  grounded fetch then a follow-up generation combining it with the question).
+  A deterministic permission engine checks the LLM's proposed tool call
+  against policy — the LLM never makes that decision — the executor routes to
+  either the native tool registry or the MCP registry by datasource, and the
+  response builder masks the result by role.
 - **API server** (`internal/apiserver`): `/v1/ask`, `/v1/whoami`,
   `/v1/apply` (Kind-dispatched YAML), resource CRUD for providers/datasources/
-  tools/policies, `/v1/audit`. Secrets are write-only over HTTP — there is no
-  route that reads one back.
-- **`sentinelctl`**: `login`, `use-provider`, `apply`, `get`, `describe`,
-  `ask`, `audit`, `token issue` — one file and one `NewCmdXxx` constructor per
-  command, mirroring kubectl's `cmd/kubectl/cmd/` pattern. Server/token/
-  provider resolve from flags > env > `~/.sentinel/config.yaml`
-  (`$SENTINELCONFIG` to override).
+  tools/policies, `/v1/audit`, `/v1/secrets` (name/type/age only — no route
+  anywhere returns a secret's plaintext values).
+- **`sentinelctl`**: `login`, `use-provider`, `apply`, `get` (incl.
+  `secrets`, with kubectl-style `AGE` columns), `describe`, `ask`, `audit`,
+  `token issue` — one file and one `NewCmdXxx` constructor per command,
+  mirroring kubectl's `cmd/kubectl/cmd/` pattern. Server/token/provider
+  resolve from flags > env > `~/.sentinel/config.yaml` (`$SENTINELCONFIG` to
+  override).
 - **Audit fan-out**: every `/v1/ask` call persists a `resource.AuditRecord`
-  (sync write) and publishes to NATS if configured, independent consumers.
+  (sync write, includes the classifier result and, for denials, the reason)
+  and publishes to NATS if configured, independent consumers.
+- **`examples/`**: one YAML per resource kind, including both MCP transport
+  styles (http+jwt, stdio+mtls) and a plain non-MCP datasource — see that
+  folder's files for the exact shapes.
 
 ## What's not implemented yet
 
+- **Classifier LLM escalation has no model wired in**: `runtime.Build` passes
+  `nil` for it (`classifier.NewHybridClassifier(nil, logger)`) — there's no
+  "classifier model" concept in the resource schema yet, so low-confidence
+  queries always resolve via the rule fallback today.
 - **RBAC** (`internal/rbac`): role-membership only, no verb/resource-scoped
   rules (`PolicyRule{Verbs, APIGroups, Resources, ResourceNames}` — deferred
   as its own design pass, since it reshapes the Policy/Role YAML schema).
+- **`Role`/`User` resources**: the types and storage layer exist, but aren't
+  wired into the HTTP apply endpoints — role membership comes from the JWT's
+  `roles` claim (`sentinelctl token issue --roles ...`), not a stored object.
 - **`internal/secrets`**: interface only, no rotation/rehydration manager
   beyond what `SecretController` already does (re-enqueue dependents on
   change).
 - **`internal/metrics`**: interface only, no Prometheus wiring.
 - **`internal/controlplane`**: interface only, unused.
 - **gRPC**: the spec called for gRPC + grpc-gateway; what exists is a plain
-  `net/http` server. `grpc`/`grpc-gateway` are pinned as dependencies but
-  nothing uses them yet.
+  `net/http` server. Neither is a dependency anymore (removed as unused —
+  see Housekeeping below); re-add if this gets built.
 - **Tools**: only `SearchTransactions` (against an in-memory fake Postgres)
-  is implemented; `SearchLogs`, `GetCustomer`, `GenerateReport`, `FindFraud`,
-  `RefundPayment`, `QueryElastic` are not.
+  is implemented as a *native* tool; `SearchLogs`, `GetCustomer`,
+  `GenerateReport`, `FindFraud`, `RefundPayment`, `QueryElastic` are not —
+  though equivalent functionality can now come from a real MCP server
+  instead of a native Go implementation.
+- **MCP SSE transport** has no real wire format — the spec never defined
+  one, so `SSEClient` is a documented fallback to HTTP semantics, not a real
+  Server-Sent-Events implementation.
 - No `sentinelctl delete` command (server/SDK support it, no CLI exposed).
 - No multi-context `sentinelconfig` (kubeconfig-style multiple logins) — one
   cached server/token/provider today.
 - No systemd/Terraform deploy artifacts.
+
+## Housekeeping
+
+- `internal/deps` (a blank-import pin file) previously pinned `casbin`,
+  `grpc-gateway`, `prometheus`, and `testify` with zero real usage anywhere
+  in the codebase — removed, and `go mod tidy` dropped them (and bcrypt,
+  after removing the unused `BcryptHasher` in `internal/auth`) from `go.mod`
+  entirely. `internal/rbac`, `internal/secrets`, `internal/metrics`,
+  `internal/controlplane` remain as intentional TODO-stubbed roadmap
+  packages (see "What's not implemented yet"), left in place on purpose.
 
 ## Layout
 
@@ -139,6 +190,9 @@ bin/sentinelctl ask "..."
 cmd/sentinel-server/   # API server + controller manager binary
 cmd/sentinelctl/       # CLI (cmd/ subpackage: one file per command)
 internal/              # everything else — see package doc comments
+internal/mcp/          # MCP client (http/stdio/sse) + per-role tool registry
+internal/classifier/   # knowledge/grounded/hybrid query classification
+examples/              # one example YAML per resource kind
 pkg/sdk/                # HTTP client used by sentinelctl and external callers
 pkg/proto/, pkg/version/  # not yet used
 api/v1/                 # duplicate of internal/resource types; unused, candidate for removal
@@ -149,10 +203,19 @@ api/v1/                 # duplicate of internal/resource types; unused, candidat
 ```bash
 make test        # go test ./...
 make test-race    # go test -race ./... — recommended, this is concurrency-heavy code
+
+# just the newest pieces:
+go test ./internal/classifier/... -v
+go test ./internal/mcp/... -v
+go test ./internal/runtime/... -run 'TestKnowledgeQuery|TestGroundedQueryViaMCP|TestHybridQuery|TestDeniedToolBlocked' -v
 ```
 
 Coverage: `internal/workqueue` (dedup/backoff/heap-timer), `internal/informer`
 (relist/watch/resync), `internal/controllers` (full reconcile loops against an
-in-memory etcd), `internal/llm` (HTTP provider against a mocked server),
-`internal/runtime` (one end-to-end test: JWT → admission → planner → tool →
-masked response → audit record).
+in-memory etcd, including MCP datasource reconciliation), `internal/llm`
+(HTTP provider against a mocked server), `internal/classifier` (rule
+examples, confidence thresholds, LLM escalation/fallback), `internal/mcp`
+(client wire format, registry per-role scoping, a reusable mock MCP server),
+`internal/runtime` (end-to-end tests: JWT → admission → classify → planner →
+tool/MCP → masked response → audit record, for all four query/permission
+scenarios).
