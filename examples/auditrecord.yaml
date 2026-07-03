@@ -1,0 +1,22 @@
+# AuditRecords are written by Sentinel itself (dataplane -> NATS ->
+# AuditController -> etcd) for every request; they are never applied by a
+# user. Shown here only to document the shape you'll see from
+# `sentinelctl get auditrecords` / `sentinelctl audit --tail`.
+apiVersion: sentinel.io/v1
+kind: AuditRecord
+metadata:
+  name: 2026-07-03T10-15-00Z-a1b2c3
+spec:
+  tenant: bankA
+  date: "2026-07-03"
+  timestamp: "2026-07-03T10:15:00Z"
+  action: ask
+  user: jane.doe
+  role: support
+  tool: search_transactions
+  status: success
+  queryType: grounded
+  classifiedBy: rule
+  classifyConfidence: high
+  classifyReasoning: matched grounded action pattern "search"
+  mcpSource: bankA-payment-mcp

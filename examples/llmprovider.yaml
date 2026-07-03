@@ -1,0 +1,13 @@
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: default-llm
+spec:
+  provider: openai
+  model: gpt-4o-mini
+  endpoint: https://api.openai.com/v1/chat/completions
+  method: POST
+  secretRef: openai-secret
+  authType: Bearer
+  authHeader: Authorization
+  timeoutSeconds: 60

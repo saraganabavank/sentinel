@@ -1,0 +1,12 @@
+# A second, differently-configured MCP datasource, to show the other two
+# transports/auth types beyond examples/bankA-datasource.yaml (http + jwt):
+# stdio transport (a locally-launched MCP server binary) + mtls auth.
+apiVersion: sentinel.io/v1
+kind: DataSource
+metadata:
+  name: bankA-fraud-mcp
+spec:
+  type: mcp
+  transport: stdio
+  endpoint: /usr/local/bin/fraud-mcp-server
+  secretRef: fraud-mcp-secret

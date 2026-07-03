@@ -1,0 +1,13 @@
+# Role/User resources are defined in internal/resource and readable/writable
+# through storage.TypedStore, but are not yet wired into the HTTP apply
+# endpoints (see internal/apiserver/resources.go) — today, role membership
+# comes from the "roles" claim in the JWT issued by `sentinelctl token issue`,
+# not from a stored Role/User object. Included here to document the shape.
+apiVersion: sentinel.io/v1
+kind: Role
+metadata:
+  name: support
+spec:
+  permissions:
+    - read:transactions
+    - read:customer-profile

@@ -1,0 +1,112 @@
+package cmd
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"github.com/example/sentinel/internal/resource"
+)
+
+func NewCmdDescribe(f *Factory) *cobra.Command {
+	return &cobra.Command{
+		Use:   "describe TYPE NAME",
+		Short: "Show detailed information about a Sentinel resource",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := f.RequireToken(); err != nil {
+				return err
+			}
+			plural, err := normalizeResourceType(args[0])
+			if err != nil {
+				return err
+			}
+			resp, err := f.Client().Get(cmd.Context(), plural, args[1])
+			if err != nil {
+				return err
+			}
+			return printDescribe(plural, resp.Payload)
+		},
+	}
+}
+
+func printDescribe(plural string, payload []byte) error {
+	switch plural {
+	case "providers":
+		var p resource.LLMProvider
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		fmt.Printf("Name:         %s\n", p.Metadata.Name)
+		fmt.Printf("API Version:  %s\n", p.APIVersion)
+		fmt.Printf("Kind:         %s\n", p.Kind)
+		fmt.Printf("Provider:     %s\n", p.Spec.Provider)
+		fmt.Printf("Model:        %s\n", p.Spec.Model)
+		fmt.Printf("Endpoint:     %s\n", p.Spec.Endpoint)
+		fmt.Printf("Secret Ref:   %s\n", p.Spec.SecretRef)
+		printStatus(p.Status)
+	case "datasources":
+		var d resource.DataSource
+		if err := json.Unmarshal(payload, &d); err != nil {
+			return err
+		}
+		fmt.Printf("Name:         %s\n", d.Metadata.Name)
+		fmt.Printf("API Version:  %s\n", d.APIVersion)
+		fmt.Printf("Kind:         %s\n", d.Kind)
+		fmt.Printf("Type:         %s\n", d.Spec.Type)
+		fmt.Printf("Host:         %s\n", d.Spec.Host)
+		fmt.Printf("Database:     %s\n", d.Spec.Database)
+		fmt.Printf("Transport:    %s\n", d.Spec.Transport)
+		fmt.Printf("Endpoint:     %s\n", d.Spec.Endpoint)
+		fmt.Printf("Secret Ref:   %s\n", d.Spec.SecretRef)
+		fmt.Printf("Tools:        %s\n", joinOrDash(d.Spec.Tools))
+		printStatus(d.Status)
+	case "tools":
+		var t resource.Tool
+		if err := json.Unmarshal(payload, &t); err != nil {
+			return err
+		}
+		fmt.Printf("Name:         %s\n", t.Metadata.Name)
+		fmt.Printf("API Version:  %s\n", t.APIVersion)
+		fmt.Printf("Kind:         %s\n", t.Kind)
+		fmt.Printf("Datasource:   %s\n", t.Spec.Datasource)
+		fmt.Printf("Permission:   %s\n", t.Spec.Permission)
+		fmt.Printf("Description:  %s\n", t.Spec.Description)
+		printStatus(t.Status)
+	case "policies":
+		var p resource.Policy
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		fmt.Printf("Name:         %s\n", p.Metadata.Name)
+		fmt.Printf("API Version:  %s\n", p.APIVersion)
+		fmt.Printf("Kind:         %s\n", p.Kind)
+		fmt.Printf("Role:         %s\n", p.Spec.Role)
+		fmt.Println("Datasources:")
+		if len(p.Spec.AllowedDataSources) == 0 {
+			fmt.Println("  <none>")
+		}
+		for _, ds := range p.Spec.AllowedDataSources {
+			fmt.Printf("  %s\n", ds.Name)
+			fmt.Printf("    Allowed:  %s\n", joinOrDash(ds.AllowedTools))
+			fmt.Printf("    Denied:   %s\n", joinOrDash(ds.DeniedTools))
+		}
+		printStatus(p.Status)
+	}
+	return nil
+}
+
+func printStatus(status resource.Status) {
+	fmt.Printf("Phase:        %s\n", status.Phase)
+	fmt.Println("Conditions:")
+	if len(status.Conditions) == 0 {
+		fmt.Println("  <none>")
+		return
+	}
+	tw := newTableWriter("  TYPE", "STATUS", "REASON", "MESSAGE", "LAST TRANSITION")
+	for _, c := range status.Conditions {
+		tw.Row("  "+c.Type, string(c.Status), c.Reason, c.Message, c.LastTransitionTime.Format("2006-01-02T15:04:05Z"))
+	}
+	_ = tw.Flush()
+}

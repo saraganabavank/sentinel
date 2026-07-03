@@ -1,0 +1,20 @@
+apiVersion: sentinel.io/v1
+kind: Policy
+metadata:
+  name: auditor-policy
+spec:
+  role: auditor
+  allowedDataSources:
+    - name: bankA-payment-mcp
+      allowedTools:
+        - search_transactions
+        - get_customer_profile
+        - classify_transactions
+        - get_account_balance
+      deniedTools: []
+    - name: bankA-customer-mcp
+      allowedTools:
+        - search_customer
+        - get_customer_details
+        - get_full_profile
+      deniedTools: []

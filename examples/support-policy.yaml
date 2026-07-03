@@ -1,0 +1,21 @@
+apiVersion: sentinel.io/v1
+kind: Policy
+metadata:
+  name: support-policy
+spec:
+  role: support
+  allowedDataSources:
+    - name: bankA-payment-mcp
+      allowedTools:
+        - search_transactions
+        - get_customer_profile
+        - classify_transactions
+      deniedTools:
+        - refund_payment
+        - delete_record
+    - name: bankA-customer-mcp
+      allowedTools:
+        - search_customer
+        - get_customer_details
+      deniedTools:
+        - delete_customer

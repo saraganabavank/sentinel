@@ -1,0 +1,12 @@
+# Native (non-MCP) tools are usually registered in-process at startup (see
+# runtime.Build / tools.NewSearchTransactionsTool) rather than applied as
+# Tool resources, but the Tool kind exists for describing/discovering them
+# through the API the same way as any other resource.
+apiVersion: sentinel.io/v1
+kind: Tool
+metadata:
+  name: search-transactions
+spec:
+  datasource: default
+  permission: read
+  description: Search bankA payment transactions by customer, date range, or status

@@ -1,0 +1,11 @@
+# A plain (non-MCP) datasource: DatasourceController just does a TCP
+# reachability check against Host, no MCP handshake, no Tools discovery.
+apiVersion: sentinel.io/v1
+kind: DataSource
+metadata:
+  name: bankA-postgres
+spec:
+  type: postgres
+  host: postgres.banka.internal:5432
+  database: payments
+  secretRef: postgres-secret

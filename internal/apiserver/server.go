@@ -1,0 +1,420 @@
+package apiserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"gopkg.in/yaml.v3"
+
+	"github.com/example/sentinel/internal/admission"
+	"github.com/example/sentinel/internal/audit"
+	"github.com/example/sentinel/internal/auth"
+	"github.com/example/sentinel/internal/dataplane"
+	"github.com/example/sentinel/internal/storage"
+)
+
+type Config struct {
+	Address         string
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	ShutdownTimeout time.Duration
+}
+
+type Server interface {
+	Run(ctx context.Context) error
+	Stop(ctx context.Context) error
+}
+
+type HTTPServer struct {
+	cfg             Config
+	admission       *admission.Chain
+	data            *dataplane.Service
+	audit           audit.Publisher
+	store           *storage.TypedStore
+	validator       auth.Validator
+	resources       []resourceEndpoint
+	resourcesByKind map[string]resourceEndpoint
+	logger          *zap.Logger
+	mux             *http.ServeMux
+	server          *http.Server
+}
+
+func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.Service, auditPublisher audit.Publisher, store *storage.TypedStore, validator auth.Validator, logger *zap.Logger) *HTTPServer {
+	mux := http.NewServeMux()
+	resources := newResourceEndpoints(store)
+	byKind := make(map[string]resourceEndpoint, len(resources)+1)
+	for _, endpoint := range resources {
+		byKind[endpoint.kind] = endpoint
+	}
+	secretEndpoint := newSecretApplyEndpoint(store)
+	byKind[secretEndpoint.kind] = secretEndpoint
+	s := &HTTPServer{
+		cfg:             cfg,
+		admission:       admissionChain,
+		data:            data,
+		audit:           auditPublisher,
+		store:           store,
+		validator:       validator,
+		resources:       resources,
+		resourcesByKind: byKind,
+		logger:          logger,
+		mux:             mux,
+	}
+	mux.HandleFunc("/healthz", s.handleHealthz)
+	mux.HandleFunc("/v1/ask", s.handleAsk)
+	mux.HandleFunc("GET /v1/whoami", s.handleWhoami)
+	mux.HandleFunc("GET /v1/audit", s.handleAudit)
+	mux.HandleFunc("POST /v1/apply", s.handleApply)
+	// Secrets get a list route, unlike the generic resources below, but it's
+	// a separate, explicitly redacted handler — never the generic one — so
+	// there's no way this ever accidentally starts returning Data/Token/
+	// ClientKey/Password.
+	mux.HandleFunc("GET /v1/secrets", s.handleListSecretsRedacted)
+	for _, endpoint := range resources {
+		mux.HandleFunc("GET /v1/"+endpoint.plural, s.handleResourceList(endpoint))
+		mux.HandleFunc("GET /v1/"+endpoint.plural+"/{name}", s.handleResourceGet(endpoint))
+		mux.HandleFunc("DELETE /v1/"+endpoint.plural+"/{name}", s.handleResourceDelete(endpoint))
+	}
+	s.server = &http.Server{
+		Addr:           cfg.Address,
+		Handler:        mux,
+		ReadTimeout:    cfg.ReadTimeout,
+		WriteTimeout:   cfg.WriteTimeout,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 1 << 20,
+	}
+	return s
+}
+
+func (s *HTTPServer) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *HTTPServer) Run(ctx context.Context) error {
+	if s.server == nil {
+		return errors.New("server is not configured")
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.server.ListenAndServe()
+	}()
+	select {
+	case <-ctx.Done():
+		return s.Stop(context.Background())
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func (s *HTTPServer) Stop(ctx context.Context) error {
+	if s.server == nil {
+		return nil
+	}
+	stopCtx := ctx
+	if _, ok := ctx.Deadline(); !ok && s.cfg.ShutdownTimeout > 0 {
+		var cancel context.CancelFunc
+		stopCtx, cancel = context.WithTimeout(ctx, s.cfg.ShutdownTimeout)
+		defer cancel()
+	}
+	return s.server.Shutdown(stopCtx)
+}
+
+func (s *HTTPServer) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
+func (s *HTTPServer) handleAsk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	start := time.Now()
+	ctx := r.Context()
+	var request AskRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body", err)
+		return
+	}
+	request.Prompt = strings.TrimSpace(request.Prompt)
+	if request.Prompt == "" {
+		writeJSONError(w, http.StatusBadRequest, "prompt is required", nil)
+		return
+	}
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" {
+		writeJSONError(w, http.StatusUnauthorized, "bearer token is required", nil)
+		return
+	}
+	admitted, err := s.admission.Handle(ctx, &admission.Request{
+		ID:       uuid.NewString(),
+		Token:    token,
+		Input:    request.Prompt,
+		Provider: strings.TrimSpace(request.Provider),
+		Metadata: map[string]any{
+			"request_id": uuid.NewString(),
+		},
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, "request rejected", err)
+		return
+	}
+	result, err := s.data.Handle(ctx, dataplane.QueryRequest{
+		Tenant:         admitted.Tenant,
+		User:           admitted.User,
+		Role:           admitted.Role,
+		Input:          admitted.Input,
+		Provider:       admitted.Provider,
+		PreparedPrompt: admitted.PreparedPrompt,
+		Identity:       admitted.Identity,
+		Metadata:       admitted.Metadata,
+	})
+	if err != nil {
+		var denied *dataplane.PermissionDeniedError
+		if errors.As(err, &denied) {
+			deniedEvent := audit.Event{
+				ID:           uuid.NewString(),
+				CreatedAt:    time.Now().UTC(),
+				Tenant:       admitted.Tenant,
+				User:         admitted.User,
+				Role:         admitted.Role,
+				Action:       "ask",
+				Tool:         denied.Tool,
+				Status:       "denied",
+				MCPSource:    denied.DataSource,
+				DenialReason: denied.Reason,
+			}
+			if publishErr := s.audit.Publish(ctx, deniedEvent); publishErr != nil && s.logger != nil {
+				s.logger.Error("failed to publish denied-request audit event", zap.Error(publishErr))
+			}
+			writeJSONError(w, http.StatusForbidden, "request denied", err)
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "request execution failed", err)
+		return
+	}
+	auditEvent := audit.Event{
+		ID:                 uuid.NewString(),
+		CreatedAt:          time.Now().UTC(),
+		Tenant:             admitted.Tenant,
+		User:               admitted.User,
+		Role:               admitted.Role,
+		Action:             "ask",
+		Tool:               result.Tool,
+		Status:             "succeeded",
+		Metadata:           result.Metadata,
+		QueryType:          stringFromMetadata(result.Metadata, "query_type"),
+		ClassifiedBy:       stringFromMetadata(result.Metadata, "classified_by"),
+		ClassifyConfidence: stringFromMetadata(result.Metadata, "classify_confidence"),
+		ClassifyReasoning:  stringFromMetadata(result.Metadata, "classify_reasoning"),
+		MCPSource:          stringFromMetadata(result.Metadata, "mcp_source"),
+	}
+	if err := s.audit.Publish(ctx, auditEvent); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "audit publish failed", err)
+		return
+	}
+	response := AskResponse{
+		Answer:    result.Answer,
+		Tool:      result.Tool,
+		Masked:    result.Masked,
+		AuditID:   auditEvent.ID,
+		LatencyMS: time.Since(start).Milliseconds(),
+		Metadata:  result.Metadata,
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func stringFromMetadata(metadata map[string]any, key string) string {
+	if value, ok := metadata[key].(string); ok {
+		return value
+	}
+	return ""
+}
+
+// authenticate validates the request's bearer token and writes a 401 if it's
+// missing or invalid. Unlike /v1/ask, these endpoints don't run the full
+// admission pipeline (no policy/rate-limit/PII concerns for resource
+// management) but still require a valid identity.
+func (s *HTTPServer) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
+	token := bearerToken(r.Header.Get("Authorization"))
+	if token == "" {
+		writeJSONError(w, http.StatusUnauthorized, "bearer token is required", nil)
+		return nil, false
+	}
+	identity, err := s.validator.ValidateJWT(r.Context(), token)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "invalid token", err)
+		return nil, false
+	}
+	return identity, true
+}
+
+func (s *HTTPServer) handleWhoami(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, identity)
+}
+
+// RedactedSecret is the only shape a Secret is ever returned in: no Data,
+// Token, ClientKey, or Password field exists on this type at all, so there's
+// no field to accidentally forget to blank out.
+type RedactedSecret struct {
+	Name              string    `json:"name"`
+	AuthType          string    `json:"authType,omitempty"`
+	CreationTimestamp time.Time `json:"creationTimestamp,omitempty"`
+}
+
+func (s *HTTPServer) handleListSecretsRedacted(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticate(w, r); !ok {
+		return
+	}
+	secrets, err := s.store.ListSecrets(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "list failed", err)
+		return
+	}
+	redacted := make([]RedactedSecret, 0, len(secrets))
+	for _, secret := range secrets {
+		redacted = append(redacted, RedactedSecret{
+			Name:              secret.Metadata.Name,
+			AuthType:          secret.Spec.AuthType,
+			CreationTimestamp: secret.Metadata.CreationTimestamp,
+		})
+	}
+	writeJSON(w, http.StatusOK, redacted)
+}
+
+func (s *HTTPServer) handleApply(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticate(w, r); !ok {
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read request body", err)
+		return
+	}
+	var peek struct {
+		Kind string `yaml:"kind"`
+	}
+	if err := yaml.Unmarshal(body, &peek); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid resource", err)
+		return
+	}
+	endpoint, ok := s.resourcesByKind[peek.Kind]
+	if !ok {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("unknown kind %q", peek.Kind), nil)
+		return
+	}
+	obj, err := endpoint.apply(r.Context(), body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "apply failed", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, obj)
+}
+
+func (s *HTTPServer) handleResourceList(endpoint resourceEndpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
+		items, err := endpoint.list(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "list failed", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, items)
+	}
+}
+
+func (s *HTTPServer) handleResourceGet(endpoint resourceEndpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
+		obj, err := endpoint.get(r.Context(), r.PathValue("name"))
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "not found", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, obj)
+	}
+}
+
+func (s *HTTPServer) handleResourceDelete(endpoint resourceEndpoint) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
+		if err := endpoint.delete(r.Context(), r.PathValue("name")); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "delete failed", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *HTTPServer) handleAudit(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticate(w, r); !ok {
+		return
+	}
+	tail := 20
+	if raw := r.URL.Query().Get("tail"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			tail = parsed
+		}
+	}
+	records, err := s.store.ListAuditRecords(r.Context(), r.URL.Query().Get("tenant"))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "audit query failed", err)
+		return
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].Spec.Timestamp > records[j].Spec.Timestamp })
+	if len(records) > tail {
+		records = records[:tail]
+	}
+	writeJSON(w, http.StatusOK, records)
+}
+
+func bearerToken(header string) string {
+	if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[len("Bearer "):])
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string, err error) {
+	if err != nil {
+		if message == "" {
+			message = err.Error()
+		} else {
+			message = fmt.Sprintf("%s: %v", message, err)
+		}
+	}
+	writeJSON(w, status, map[string]any{"error": message})
+}

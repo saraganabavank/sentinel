@@ -1,0 +1,9 @@
+# See the note in role.yaml — not yet wired into the HTTP apply endpoints.
+# Included here to document the shape.
+apiVersion: sentinel.io/v1
+kind: User
+metadata:
+  name: jane.doe
+spec:
+  roles:
+    - support
