@@ -21,6 +21,17 @@ type AuditRecordSpec struct {
 	ClassifyReasoning  string `json:"classifyReasoning,omitempty" yaml:"classifyReasoning,omitempty"`
 	MCPSource          string `json:"mcpSource,omitempty" yaml:"mcpSource,omitempty"`
 	DenialReason       string `json:"denialReason,omitempty" yaml:"denialReason,omitempty"`
+
+	// TokenizedQuery/EntitiesTokenized/TokensUsed/VaultPurged record the
+	// Tokenization Gateway's activity for grounded/hybrid queries: the
+	// tokenized query is stored here — NEVER the raw one — TokensUsed holds
+	// only token IDs — NEVER real values — and VaultPurged confirms the
+	// request-scoped Vault was destroyed. All four are empty/zero for a
+	// knowledge query, which never creates a Vault at all.
+	TokenizedQuery    string   `json:"tokenizedQuery,omitempty" yaml:"tokenizedQuery,omitempty"`
+	EntitiesTokenized int      `json:"entitiesTokenized,omitempty" yaml:"entitiesTokenized,omitempty"`
+	TokensUsed        []string `json:"tokensUsed,omitempty" yaml:"tokensUsed,omitempty"`
+	VaultPurged       bool     `json:"vaultPurged,omitempty" yaml:"vaultPurged,omitempty"`
 }
 
 type AuditRecord struct {

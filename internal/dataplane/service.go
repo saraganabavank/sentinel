@@ -17,6 +17,7 @@ import (
 	"github.com/example/sentinel/internal/policy"
 	"github.com/example/sentinel/internal/resource"
 	"github.com/example/sentinel/internal/tools"
+	"github.com/example/sentinel/internal/vault"
 )
 
 type QueryRequest struct {
@@ -71,6 +72,7 @@ type Service struct {
 	executor      Executor
 	response      ResponseBuilder
 	classifier    classifier.Classifier
+	extractor     EntityExtractor
 }
 
 func NewService(promptBuilder PromptBuilder, planner Planner, permissions PermissionEngine, executor Executor, response ResponseBuilder) *Service {
@@ -87,6 +89,15 @@ func NewService(promptBuilder PromptBuilder, planner Planner, permissions Permis
 // takes the grounded (plan -> permission -> execute) path.
 func (s *Service) WithClassifier(c classifier.Classifier) *Service {
 	s.classifier = c
+	return s
+}
+
+// WithTokenizer attaches the entity extractor that powers the Tokenization
+// Gateway; without one, grounded/hybrid queries behave exactly as they did
+// before this feature existed — no vault, no tokenization, the query goes
+// to the Planner as-is.
+func (s *Service) WithTokenizer(extractor EntityExtractor) *Service {
+	s.extractor = extractor
 	return s
 }
 
@@ -113,11 +124,16 @@ func (s *Service) Handle(ctx context.Context, req QueryRequest) (*QueryResponse,
 	)
 	switch result.Type {
 	case classifier.QueryTypeKnowledge:
+		// Knowledge queries have no sensitive data to fetch: no vault is
+		// created, no extractor runs, no Sentinel MCP Server call happens —
+		// this branch goes straight to the LLM, exactly as it did before
+		// tokenization existed.
 		resp, err = s.handleKnowledge(ctx, req)
-	case classifier.QueryTypeHybrid:
-		resp, err = s.handleHybrid(ctx, req)
 	default:
-		resp, err = s.handleGrounded(ctx, req)
+		// grounded or hybrid: both may fetch real data, so both get a
+		// request-scoped Token Vault before the query ever reaches the
+		// Planner's LLM call.
+		resp, err = s.handleTokenizedFlow(ctx, req, result.Type)
 	}
 	if err != nil {
 		return nil, err
@@ -172,6 +188,7 @@ func (s *Service) handleGrounded(ctx context.Context, req QueryRequest) (*QueryR
 		Tenant:     req.Tenant,
 		User:       req.User,
 		RequestID:  requestIDFrom(req.Metadata),
+		Role:       req.Role,
 		DataSource: plan.DataSource,
 		Tool:       plan.Tool,
 		Params:     plan.Params,
@@ -197,6 +214,73 @@ func (s *Service) handleGrounded(ctx context.Context, req QueryRequest) (*QueryR
 	response.Metadata["mcp_source"] = plan.DataSource
 	response.Tool = plan.Tool
 	return response, nil
+}
+
+// handleTokenizedFlow wraps handleGrounded/handleHybrid with the
+// Tokenization Gateway: a request-scoped Vault is created, its purge is
+// deferred FIRST (defers run LIFO, so registering it before doing anything
+// else guarantees it runs LAST — after any inner cleanup — and still runs
+// on a panic or an early return), the query is tokenized, and only the
+// tokenized text is ever handed to the Planner. Real values are
+// detokenized again only inside SentinelMCPServer, right before a data
+// provider call, and never elsewhere. If no extractor is wired (
+// WithTokenizer was never called), this degrades to the exact pre-existing
+// behavior: the query goes to the Planner unmodified.
+func (s *Service) handleTokenizedFlow(ctx context.Context, req QueryRequest, queryType classifier.QueryType) (*QueryResponse, error) {
+	if s.extractor == nil {
+		return s.dispatchGroundedOrHybrid(ctx, req, queryType)
+	}
+
+	v := vault.New()
+	// Registered before any other step in this function runs, so it is
+	// guaranteed to fire — even on panic — no matter where below this point
+	// an error originates.
+	defer v.Purge()
+	ctx = vault.WithVault(ctx, v)
+
+	extraction, err := s.extractor.Extract(ctx, v, req.Input)
+	if err != nil {
+		return nil, fmt.Errorf("tokenize query: %w", err)
+	}
+
+	tokenizedReq := req
+	tokenizedReq.Input = extraction.Tokenized
+	metadataCopy := make(map[string]any, len(req.Metadata)+1)
+	for key, value := range req.Metadata {
+		metadataCopy[key] = value
+	}
+	metadataCopy["prompt_masked"] = true
+	tokenizedReq.Metadata = metadataCopy
+	// Bypasses buildPrompt's own regex-based MaskText pass: the query is
+	// already tokenized (there's no real PII left in it to mask), and
+	// running MaskText's crude digit-run regex over token text risks
+	// corrupting a token whose UUID segment happens to be all-decimal
+	// (an 8-hex-char segment has roughly a 1-in-40 chance of that; rare,
+	// but real, and a corrupted token just fails detokenization loudly
+	// later rather than silently — still better avoided outright).
+	tokenizedReq.PreparedPrompt = extraction.Tokenized
+
+	resp, err := s.dispatchGroundedOrHybrid(ctx, tokenizedReq, queryType)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Metadata == nil {
+		resp.Metadata = make(map[string]any)
+	}
+	resp.Metadata["tokenized_query"] = extraction.Tokenized
+	resp.Metadata["entities_tokenized"] = extraction.EntitiesFound
+	resp.Metadata["tokens_used"] = v.UsedTokens()
+	// True by construction: the defer above always runs once this function
+	// returns, whether that's here or via an early return above.
+	resp.Metadata["vault_purged"] = true
+	return resp, nil
+}
+
+func (s *Service) dispatchGroundedOrHybrid(ctx context.Context, req QueryRequest, queryType classifier.QueryType) (*QueryResponse, error) {
+	if queryType == classifier.QueryTypeHybrid {
+		return s.handleHybrid(ctx, req)
+	}
+	return s.handleGrounded(ctx, req)
 }
 
 // handleKnowledge skips planning and tool execution entirely — no MCP call

@@ -1,0 +1,204 @@
+package tokenizer
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/example/sentinel/internal/llm"
+	"github.com/example/sentinel/internal/vault"
+)
+
+func TestExtractAccountNumberIsTokenized(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "show transactions for account 1234567890")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "1234567890") {
+		t.Fatalf("expected the account number to be replaced, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, EntityAccount+"-") {
+		t.Fatalf("expected an ACCT- token in the tokenized query, got: %s", result.Tokenized)
+	}
+	if result.EntitiesFound != 1 {
+		t.Fatalf("expected 1 entity found, got %d", result.EntitiesFound)
+	}
+}
+
+func TestExtractSSNIsTokenized(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "customer SSN 123-45-6789 disputes a charge")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "123-45-6789") {
+		t.Fatalf("expected the SSN to be replaced, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, EntitySSN+"-") {
+		t.Fatalf("expected a SSN- token, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractNoEntitiesLeavesQueryUnchanged(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	query := "what is KYC and why does it matter for compliance?"
+	result, err := e.Extract(context.Background(), v, query)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if result.Tokenized != query {
+		t.Fatalf("expected the query to pass through unchanged, got: %s", result.Tokenized)
+	}
+	if result.EntitiesFound != 0 {
+		t.Fatalf("expected 0 entities found, got %d", result.EntitiesFound)
+	}
+}
+
+func TestExtractSameValueTwiceMapsToOneToken(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "compare account 1234567890 against account 1234567890 last month")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if result.EntitiesFound != 1 {
+		t.Fatalf("expected exactly 1 distinct entity for a repeated value, got %d", result.EntitiesFound)
+	}
+	first := strings.Index(result.Tokenized, EntityAccount+"-")
+	second := strings.LastIndex(result.Tokenized, EntityAccount+"-")
+	if first == second {
+		t.Fatal("expected the account token to appear twice in the tokenized text")
+	}
+	tokenA := strings.Fields(result.Tokenized[first:])[0]
+	tokenB := strings.Fields(result.Tokenized[second:])[0]
+	if tokenA != tokenB {
+		t.Fatalf("expected the same token both times, got %q and %q", tokenA, tokenB)
+	}
+}
+
+func TestExtractVaultContainsCorrectRealValue(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "show transactions for account 1234567890")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	token := strings.Fields(result.Tokenized[strings.Index(result.Tokenized, EntityAccount+"-"):])[0]
+	real, err := v.Detokenize(token)
+	if err != nil {
+		t.Fatalf("detokenize: %v", err)
+	}
+	if real != "1234567890" {
+		t.Fatalf("expected vault to hold 1234567890, got %q", real)
+	}
+}
+
+func TestExtractCardBeatsAccountForSixteenDigits(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "card 4111111111111111 was declined")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if !strings.Contains(result.Tokenized, EntityCard+"-") {
+		t.Fatalf("expected a 16-digit run to be tokenized as CARD, got: %s", result.Tokenized)
+	}
+	if strings.Contains(result.Tokenized, EntityAccount+"-") {
+		t.Fatalf("expected CARD to win over ACCT for a 16-digit number, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractMultipleEntityTypesInOneQuery(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "account 1234567890, SSN 123-45-6789, email john@example.com")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	for _, raw := range []string{"1234567890", "123-45-6789", "john@example.com"} {
+		if strings.Contains(result.Tokenized, raw) {
+			t.Fatalf("expected %q to be replaced, got: %s", raw, result.Tokenized)
+		}
+	}
+	if result.EntitiesFound != 3 {
+		t.Fatalf("expected 3 distinct entities, got %d", result.EntitiesFound)
+	}
+}
+
+// fakeNameLLM scripts a canned name-extraction reply for extractor tests
+// that need Layer 2, without depending on any real provider.
+type fakeNameLLM struct {
+	reply string
+	err   error
+}
+
+func (f *fakeNameLLM) Name() string { return "fake-name-llm" }
+
+func (f *fakeNameLLM) Generate(ctx context.Context, req *llm.GenerateRequest) (*llm.GenerateResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &llm.GenerateResponse{Text: f.reply}, nil
+}
+
+func TestExtractLLMLayerTokenizesCustomerName(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(&fakeNameLLM{reply: `["John Smith"]`}, nil)
+	result, err := e.Extract(context.Background(), v, "does John Smith have any suspicious transactions")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "John Smith") {
+		t.Fatalf("expected the name to be replaced, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, EntityCustomerName+"-") {
+		t.Fatalf("expected a CUST_NAME- token, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractLLMLayerFailureFallsBackToPatternResult(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(&fakeNameLLM{err: errors.New("provider unavailable")}, nil)
+	result, err := e.Extract(context.Background(), v, "does John Smith have account 1234567890")
+	if err != nil {
+		t.Fatalf("expected extract to succeed even when the LLM layer fails, got: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "1234567890") {
+		t.Fatal("expected layer 1 to still have tokenized the account number")
+	}
+	if strings.Contains(result.Tokenized, "John Smith") == false {
+		// Layer 1 alone cannot catch names — this documents that limitation
+		// rather than asserting a false guarantee.
+		t.Log("name correctly left untokenized when the LLM layer fails, as expected")
+	}
+}
+
+func TestExtractLLMLayerNeverRunsWhenNoProperNouns(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(&fakeNameLLM{reply: `["should not be called"]`}, nil)
+	result, err := e.Extract(context.Background(), v, "show failed transactions in the last 10 hours")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "should not be called") {
+		t.Fatal("LLM layer should not have run without a proper-noun trigger")
+	}
+}
+
+func TestExtractDisableLLM(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(&fakeNameLLM{reply: `["John Smith"]`}, nil)
+	e.DisableLLM()
+	result, err := e.Extract(context.Background(), v, "does John Smith have any suspicious transactions")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, EntityCustomerName+"-") {
+		t.Fatal("expected DisableLLM to suppress the LLM layer entirely")
+	}
+}

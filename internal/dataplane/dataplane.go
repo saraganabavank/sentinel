@@ -1,6 +1,20 @@
 package dataplane
 
-import "context"
+import (
+	"context"
+
+	"github.com/example/sentinel/internal/tokenizer"
+	"github.com/example/sentinel/internal/vault"
+)
+
+// EntityExtractor tokenizes sensitive entities out of a query before it
+// ever reaches the Planner's LLM call. Satisfied by *tokenizer.Extractor;
+// Service treats a nil EntityExtractor as "tokenization not configured" and
+// skips it entirely, so wiring one up is opt-in and behavior is unchanged
+// for any caller that doesn't.
+type EntityExtractor interface {
+	Extract(ctx context.Context, v *vault.Vault, query string) (tokenizer.Result, error)
+}
 
 type PromptRequest struct {
 	Tenant  string
@@ -46,11 +60,13 @@ type PermissionEngine interface {
 // ExecuteRequest carries everything an Executor needs to route and
 // authenticate a tool call: DataSource selects MCP vs. native routing (see
 // RegistryExecutor), Tenant/User/RequestID are threaded into MCP's
-// _sentinel call metadata.
+// _sentinel call metadata, and Role is used by SentinelMCPServer to mask
+// the raw result by role immediately after the call returns.
 type ExecuteRequest struct {
 	Tenant     string
 	User       string
 	RequestID  string
+	Role       string
 	DataSource string
 	Tool       string
 	Params     map[string]any

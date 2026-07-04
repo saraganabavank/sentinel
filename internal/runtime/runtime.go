@@ -24,6 +24,7 @@ import (
 	"github.com/example/sentinel/internal/rbac"
 	"github.com/example/sentinel/internal/resource"
 	"github.com/example/sentinel/internal/storage"
+	"github.com/example/sentinel/internal/tokenizer"
 	"github.com/example/sentinel/internal/tools"
 )
 
@@ -116,9 +117,21 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	planner := dataplane.NewLLMPlanner(providerCache, localProviderName, toolNames(toolRegistry.List())).WithMCP(mcpRegistry, policyEngine)
 	permissions := dataplane.NewPolicyPermissionEngine(policyEngine)
 	executor := dataplane.NewRegistryExecutor(toolRegistry).WithMCP(mcpRegistry)
+	// SentinelMCPServer wraps the executor so every grounded/hybrid tool
+	// call is detokenized (real values back in, inside this process only)
+	// immediately before it leaves toward a data provider, and masked
+	// immediately on the way back — see internal/dataplane/gateway.go.
+	tokenizingExecutor := dataplane.NewSentinelMCPServer(executor)
 	responseBuilder := dataplane.NewDefaultResponseBuilder()
 	queryClassifier := classifier.NewHybridClassifier(nil, logger)
-	dataService := dataplane.NewService(promptBuilder, planner, permissions, executor, responseBuilder).WithClassifier(queryClassifier)
+	// entityExtractor's LLM layer (contextual entities like customer names)
+	// has no model wired in yet, same known limitation as queryClassifier
+	// above — Layer 1 (pattern matching: account numbers, SSNs, cards,
+	// IBANs, PANs, IFSCs, phone numbers, emails) is always active.
+	entityExtractor := tokenizer.NewExtractor(nil, logger)
+	dataService := dataplane.NewService(promptBuilder, planner, permissions, tokenizingExecutor, responseBuilder).
+		WithClassifier(queryClassifier).
+		WithTokenizer(entityExtractor)
 	admissionChain := admission.NewChain(
 		admission.NewAuthHandler(jwtManager),
 		admission.NewAuthorizationHandler(authorizer),

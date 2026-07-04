@@ -147,13 +147,21 @@ func (e *mcpTestEnv) latestAuditRecord(t *testing.T) resource.AuditRecordSpec {
 
 func newMCPTestEnv(t *testing.T) *mcpTestEnv {
 	t.Helper()
+	return buildMCPTestEnv(t, newScriptedLLMServer())
+}
+
+// buildMCPTestEnv is newMCPTestEnv's setup, parameterized on the LLM
+// server so tests that need to script/capture LLM traffic differently
+// (e.g. the tokenization tests) can reuse the same DataSource/Policy/mock
+// MCP wiring without duplicating it.
+func buildMCPTestEnv(t *testing.T, llmServer *httptest.Server) *mcpTestEnv {
+	t.Helper()
 	ctx := context.Background()
 	app, err := Build(ctx, config.Default())
 	if err != nil {
 		t.Fatalf("build app: %v", err)
 	}
 	server := httptest.NewServer(app.Server.Handler())
-	llmServer := newScriptedLLMServer()
 	mockMCP := mcp.NewMockMCPServer()
 
 	token, err := app.JWT.Issue(ctx, auth.Identity{Subject: "support@example.com", Tenant: "acme", Roles: []string{"support"}})

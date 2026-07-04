@@ -97,6 +97,10 @@ func (c *AuditController) Reconcile(ctx context.Context, key string) error {
 			ClassifyReasoning:  event.ClassifyReasoning,
 			MCPSource:          event.MCPSource,
 			DenialReason:       event.DenialReason,
+			TokenizedQuery:     event.TokenizedQuery,
+			EntitiesTokenized:  event.EntitiesTokenized,
+			TokensUsed:         event.TokensUsed,
+			VaultPurged:        event.VaultPurged,
 		},
 		Status: resource.Status{Phase: resource.PhaseReady},
 	}

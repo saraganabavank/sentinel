@@ -225,6 +225,12 @@ func (s *HTTPServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 		ClassifyConfidence: stringFromMetadata(result.Metadata, "classify_confidence"),
 		ClassifyReasoning:  stringFromMetadata(result.Metadata, "classify_reasoning"),
 		MCPSource:          stringFromMetadata(result.Metadata, "mcp_source"),
+		// Empty/zero for a knowledge query, which never creates a Vault —
+		// see dataplane.Service.handleTokenizedFlow.
+		TokenizedQuery:    stringFromMetadata(result.Metadata, "tokenized_query"),
+		EntitiesTokenized: intFromMetadata(result.Metadata, "entities_tokenized"),
+		TokensUsed:        stringSliceFromMetadata(result.Metadata, "tokens_used"),
+		VaultPurged:       boolFromMetadata(result.Metadata, "vault_purged"),
 	}
 	if err := s.audit.Publish(ctx, auditEvent); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "audit publish failed", err)
@@ -246,6 +252,27 @@ func stringFromMetadata(metadata map[string]any, key string) string {
 		return value
 	}
 	return ""
+}
+
+func intFromMetadata(metadata map[string]any, key string) int {
+	if value, ok := metadata[key].(int); ok {
+		return value
+	}
+	return 0
+}
+
+func boolFromMetadata(metadata map[string]any, key string) bool {
+	if value, ok := metadata[key].(bool); ok {
+		return value
+	}
+	return false
+}
+
+func stringSliceFromMetadata(metadata map[string]any, key string) []string {
+	if value, ok := metadata[key].([]string); ok {
+		return value
+	}
+	return nil
 }
 
 // authenticate validates the request's bearer token and writes a 401 if it's

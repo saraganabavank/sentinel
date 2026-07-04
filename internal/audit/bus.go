@@ -31,6 +31,11 @@ type Event struct {
 	ClassifyReasoning  string `json:"classifyReasoning,omitempty"`
 	MCPSource          string `json:"mcpSource,omitempty"`
 	DenialReason       string `json:"denialReason,omitempty"`
+
+	TokenizedQuery    string   `json:"tokenizedQuery,omitempty"`
+	EntitiesTokenized int      `json:"entitiesTokenized,omitempty"`
+	TokensUsed        []string `json:"tokensUsed,omitempty"`
+	VaultPurged       bool     `json:"vaultPurged,omitempty"`
 }
 
 type Publisher interface {
@@ -132,6 +137,10 @@ func (s *StorageSink) Consume(ctx context.Context, event Event) error {
 			ClassifyReasoning:  event.ClassifyReasoning,
 			MCPSource:          event.MCPSource,
 			DenialReason:       event.DenialReason,
+			TokenizedQuery:     event.TokenizedQuery,
+			EntitiesTokenized:  event.EntitiesTokenized,
+			TokensUsed:         event.TokensUsed,
+			VaultPurged:        event.VaultPurged,
 		},
 		Status: resource.Status{Phase: resource.PhaseReady},
 	}
