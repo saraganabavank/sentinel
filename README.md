@@ -70,9 +70,15 @@ runtime cache. Nothing on the request-serving path reads etcd directly.
 ### Request flow (`sentinelctl ask` → answer)
 
 The admission pipeline always runs first; everything after that branches on
-the query classifier's verdict — a `knowledge` query never reaches a
-datasource or MCP server, by construction (there is no code path from
-`handleKnowledge` to the executor).
+the query classifier's verdict. A `knowledge` query never reaches a
+datasource, MCP server, or Token Vault, by construction — there is no code
+path from `handleKnowledge` to either. A `grounded`/`hybrid` query gets a
+request-scoped **Token Vault** before the Planner ever sees it: sensitive
+entities (account numbers, SSNs, cards, IBANs, PANs, IFSCs, phone numbers,
+emails, and optionally customer names) are replaced with UUID tokens, so the
+LLM only ever sees `ACCT-<uuid>`-style placeholders — never a real value.
+Real values only ever exist again, briefly, inside `SentinelMCPServer`,
+immediately before a tool call leaves the process toward a data provider.
 
 ```
 POST /v1/ask
@@ -93,38 +99,69 @@ POST /v1/ask
                      │   falls back to the rule result │
                      └────────────────┬───────────────┘
                                      │
-             ┌───────────────────────┼───────────────────────┐
-             ▼                       ▼                       ▼
-        knowledge                grounded                 hybrid
-             │                       │                       │
-             ▼                       ▼                       ▼
-   planner.Generate()        planner.Plan()           handleGrounded()
-   (direct LLM answer,       (LLM picks a tool from    then a follow-up
-   no tool/datasource)       native + MCP tools         planner.Generate()
-             │               scoped to the role's       combining the fetched
-             │               policy)                    (already-masked) data
-             │                       │                   with the question
-             │                       ▼
-             │           Permission Engine (deterministic —
-             │           the LLM never makes this decision)
-             │                       │
-             │                       ▼
-             │              Tool Executor: routes to native
-             │              tools.Registry OR mcp.Registry
-             │              by datasource
-             │                       │
-             ▼                       ▼
-     masking.MaskText        Response Builder → masking.MaskText / MaskJSON
-             │                       │
-             └───────────┬───────────┘
-                         ▼
-              AuditRecord (etcd + NATS fan-out) — always includes
-              query_type / classified_by / confidence / reasoning,
-              plus tool + datasource for grounded/hybrid, plus a
-              denial reason if the permission engine rejected the call
-                         │
-                         ▼
-                 AskResponse → sentinelctl
+             ┌───────────────────────┼─────────────────────────────┐
+             ▼                       ▼                             ▼
+        knowledge                grounded                       hybrid
+   (no Vault, no MCP,             │                               │
+    straight to the LLM)          └───────────────┬───────────────┘
+             │                                     ▼
+             │                     ┌──────────────────────────────────────┐
+             │                     │  [NEW] Token Vault (internal/vault)   │
+             │                     │  v := vault.New()                     │
+             │                     │  defer v.Purge()  ← registered FIRST, │
+             │                     │    so it runs LAST (defers are LIFO), │
+             │                     │    guaranteed even on panic            │
+             │                     └──────────────────┬────────────────────┘
+             │                                        ▼
+             │                     ┌──────────────────────────────────────┐
+             │                     │ [NEW] Entity Extractor                │
+             │                     │ (internal/tokenizer)                  │
+             │                     │ Layer 1: regex (always) — CARD > ACCT │
+             │                     │  > IBAN > SSN > PAN > IFSC > PHONE >  │
+             │                     │  EMAIL, priority-ordered, overlap-safe │
+             │                     │ Layer 2: optional LLM name extraction, │
+             │                     │  best-effort, never fails the request │
+             │                     │ query → "...account ACCT-a1b2c3d4..." │
+             │                     └──────────────────┬────────────────────┘
+             │                                        ▼
+             │                            planner.Plan()  /  handleGrounded()
+             │                            (LLM sees ONLY the tokenized query;
+             │                             its tool-call args may echo a token
+             │                             back, e.g. account_id: "ACCT-a1b2..")
+             │                                        │
+             │                                        ▼
+             │                     Permission Engine (deterministic —
+             │                     the LLM never makes this decision)
+             │                                        │
+             │                                        ▼
+             │                     ┌──────────────────────────────────────┐
+             │                     │ [NEW] SentinelMCPServer                │
+             │                     │ (internal/dataplane/gateway.go)        │
+             │                     │ 1. detokenize args via the Vault       │
+             │                     │    (real value re-enters, in-process   │
+             │                     │     only, for this call's span)        │
+             │                     │ 2. call the real Executor: native      │
+             │                     │    tools.Registry OR mcp.Registry       │
+             │                     │ 3. drop the real-args reference        │
+             │                     │    immediately after the call returns  │
+             │                     └──────────────────┬────────────────────┘
+             │                                        │ raw (unmasked) result
+             ▼                                        ▼
+     masking.MaskText                Response Builder → masking.MaskText / MaskJSON
+     (direct LLM answer)             (hybrid: masked data + question feed a
+             │                        follow-up planner.Generate() call)
+             │                                        │
+             └────────────────────┬───────────────────┘
+                                  ▼
+              AuditRecord (etcd + NATS fan-out) — query_type / classified_by /
+              confidence / reasoning / tool / datasource / denial reason, plus
+              [NEW] tokenized_query (never the raw one), entities_tokenized,
+              tokens_used (token IDs only, never real values), and
+              vault_purged — all empty/false for a knowledge query, since no
+              Vault was ever created for one
+                                  │
+                                  ▼
+                          AskResponse → sentinelctl
 ```
 
 ## Quickstart
@@ -219,6 +256,17 @@ bin/sentinelctl ask "..."
   (endpoint/method/authType/authHeader/timeout) — no per-provider code
   branches. Credentials are never stored in the spec, only a `secretRef`,
   resolved at reconcile time.
+- **Tokenization Gateway** (`internal/vault`, `internal/tokenizer`,
+  `internal/dataplane/gateway.go`): for grounded/hybrid queries, sensitive
+  entities (account numbers, SSNs, cards, IBANs, PANs, IFSCs, phone numbers,
+  emails, optionally customer names) are replaced with UUID tokens before
+  the query ever reaches the Planner's LLM call — the LLM only ever sees
+  e.g. `ACCT-a1b2c3d4-...`. Real values live only in a request-scoped,
+  in-memory Vault (never etcd, never a log), get swapped back in by
+  `SentinelMCPServer` immediately before a tool call leaves the process
+  toward a data provider, and are zeroed and purged via a deferred call
+  guaranteed to run even on panic. Knowledge queries never create a Vault
+  at all. See the request flow diagram above.
 - **Data plane** (`internal/dataplane`): the planner builds its tool list
   per-request from native tools plus whatever the caller's role's policy
   allows on each connected MCP datasource, branching on the classifier's
@@ -296,6 +344,8 @@ cmd/sentinelctl/       # CLI (cmd/ subpackage: one file per command)
 internal/              # everything else — see package doc comments
 internal/mcp/          # MCP client (http/stdio/sse) + per-role tool registry
 internal/classifier/   # knowledge/grounded/hybrid query classification
+internal/vault/        # request-scoped Token Vault (token <-> real value)
+internal/tokenizer/    # entity extraction: query text -> tokenized text
 examples/              # one example YAML per resource kind
 pkg/sdk/                # HTTP client used by sentinelctl and external callers
 pkg/proto/, pkg/version/  # not yet used
@@ -311,7 +361,11 @@ make test-race    # go test -race ./... — recommended, this is concurrency-hea
 # just the newest pieces:
 go test ./internal/classifier/... -v
 go test ./internal/mcp/... -v
+go test ./internal/vault/... -race -v
+go test ./internal/tokenizer/... -race -v
+go test ./internal/dataplane/... -race -v
 go test ./internal/runtime/... -run 'TestKnowledgeQuery|TestGroundedQueryViaMCP|TestHybridQuery|TestDeniedToolBlocked' -v
+go test ./internal/runtime/... -run TestTokenizationGateway -v
 ```
 
 Coverage: `internal/workqueue` (dedup/backoff/heap-timer), `internal/informer`
@@ -320,6 +374,9 @@ in-memory etcd, including MCP datasource reconciliation), `internal/llm`
 (HTTP provider against a mocked server), `internal/classifier` (rule
 examples, confidence thresholds, LLM escalation/fallback), `internal/mcp`
 (client wire format, registry per-role scoping, a reusable mock MCP server),
-`internal/runtime` (end-to-end tests: JWT → admission → classify → planner →
-tool/MCP → masked response → audit record, for all four query/permission
-scenarios).
+`internal/vault` (tokenize idempotency, purge-zeroes-memory, concurrent
+access), `internal/tokenizer` (per-entity-type extraction, priority/overlap
+resolution, optional LLM name layer), `internal/dataplane` (SentinelMCPServer
+detokenization + passthrough behavior), `internal/runtime` (end-to-end tests:
+JWT → admission → classify → tokenize → planner → tool/MCP → masked response
+→ audit record, for all query/permission/tokenization scenarios).
