@@ -23,6 +23,110 @@ sentinelctl apply -f resource.yaml
   Response Builder → Audit fan-out (etcd + NATS)
 ```
 
+## Architecture
+
+### Control plane vs. data plane
+
+Every resource Sentinel manages — `LLMProvider`, `DataSource`, `Tool`,
+`Policy`, `Secret` — is declarative: `apply`'d as YAML like a k8s manifest,
+watched and reconciled by a controller, and read by the data plane through a
+runtime cache. Nothing on the request-serving path reads etcd directly.
+
+```
+                              sentinelctl (apply / get / describe / ask / audit)
+                                              │
+                                              ▼
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                              API Server (net/http)                            │
+│  /v1/apply   /v1/{providers,datasources,tools,policies}                        │
+│  /v1/secrets (write-only — no route ever returns a Secret's plaintext values)  │
+│  /v1/ask   /v1/audit                                                          │
+└───────────────────────┬───────────────────────────────────────┬───────────────┘
+                         │ apply / get / list / delete           │ ask
+                         ▼                                       ▼
+                 ┌───────────────┐                    ┌───────────────────────┐
+                 │     etcd      │                    │      Data plane        │
+                 │ (typed store,  │                    │  (see request flow     │
+                 │  one prefix    │                    │   diagram below)       │
+                 │  per Kind)     │                    └───────────┬───────────┘
+                 └───────┬───────┘                                │ reads
+                         │ watch                                  ▼
+                         ▼                              ┌────────────────────────┐
+        ┌─────────────────────────────────┐             │     Runtime caches      │
+        │            Controllers          │───write────►│ Provider / Datasource / │
+        │  Provider · Datasource · Tool ·  │             │       Tool cache        │
+        │  Policy · Secret · Audit         │             └────────────────────────┘
+        └────────────────┬─────────────────┘
+                         │ DatasourceController, for Type: mcp
+                         ▼
+              ┌───────────────────────────┐      JSON-RPC 2.0      ┌───────────────────┐
+              │    internal/mcp client     │◄────(http/stdio/sse)──►│  External MCP      │
+              │  + per-role tool registry   │      _sentinel meta:   │  servers (bankA,    │
+              │  (GetToolsForRole scopes    │    tenant_id/user_id/  │  fraud-mcp, etc.)   │
+              │   tools by Policy)          │      request_id        └───────────────────┘
+              └───────────────────────────┘
+```
+
+### Request flow (`sentinelctl ask` → answer)
+
+The admission pipeline always runs first; everything after that branches on
+the query classifier's verdict — a `knowledge` query never reaches a
+datasource or MCP server, by construction (there is no code path from
+`handleKnowledge` to the executor).
+
+```
+POST /v1/ask
+     │
+     ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│ Admission pipeline (internal/admission) — each step is pluggable        │
+│ Authentication (JWT) → Authorization (rbac) → Policy (coarse role       │
+│ gate) → RateLimit → PIIScanner (flags, doesn't block) → PromptBuilder   │
+│ (builds a masked tool-selection prompt — used only by grounded/hybrid)  │
+└────────────────────────────────────┬───────────────────────────────────┘
+                                     ▼
+                     ┌───────────────────────────────┐
+                     │        Query Classifier        │
+                     │      (internal/classifier)     │
+                     │  rule pass first, LLM escalation│
+                     │  only on low confidence, always │
+                     │   falls back to the rule result │
+                     └────────────────┬───────────────┘
+                                     │
+             ┌───────────────────────┼───────────────────────┐
+             ▼                       ▼                       ▼
+        knowledge                grounded                 hybrid
+             │                       │                       │
+             ▼                       ▼                       ▼
+   planner.Generate()        planner.Plan()           handleGrounded()
+   (direct LLM answer,       (LLM picks a tool from    then a follow-up
+   no tool/datasource)       native + MCP tools         planner.Generate()
+             │               scoped to the role's       combining the fetched
+             │               policy)                    (already-masked) data
+             │                       │                   with the question
+             │                       ▼
+             │           Permission Engine (deterministic —
+             │           the LLM never makes this decision)
+             │                       │
+             │                       ▼
+             │              Tool Executor: routes to native
+             │              tools.Registry OR mcp.Registry
+             │              by datasource
+             │                       │
+             ▼                       ▼
+     masking.MaskText        Response Builder → masking.MaskText / MaskJSON
+             │                       │
+             └───────────┬───────────┘
+                         ▼
+              AuditRecord (etcd + NATS fan-out) — always includes
+              query_type / classified_by / confidence / reasoning,
+              plus tool + datasource for grounded/hybrid, plus a
+              denial reason if the permission engine rejected the call
+                         │
+                         ▼
+                 AskResponse → sentinelctl
+```
+
 ## Quickstart
 
 ```bash
