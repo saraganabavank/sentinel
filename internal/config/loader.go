@@ -13,6 +13,7 @@ func Default() Config {
 			Address:     "127.0.0.1:8080",
 			GRPCAddress: "127.0.0.1:9090",
 			Environment: "development",
+			UIDir:       "ui",
 		},
 		Etcd: EtcdConfig{
 			Endpoints:          []string{},
@@ -54,6 +55,9 @@ func FromViper(v *viper.Viper) Config {
 	}
 	if value := strings.TrimSpace(v.GetString("server.environment")); value != "" {
 		cfg.Server.Environment = value
+	}
+	if value := strings.TrimSpace(v.GetString("server.ui-dir")); value != "" {
+		cfg.Server.UIDir = value
 	}
 	if endpoints := v.GetStringSlice("etcd.endpoints"); len(endpoints) > 0 {
 		cfg.Etcd.Endpoints = endpoints

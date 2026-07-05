@@ -1,0 +1,27 @@
+# A finance-flavored PII governance profile: masks card numbers (preserving
+# the last 4 digits for customer-facing receipts, and requiring the match to
+# pass the Luhn checksum so a random 16-digit reference number isn't treated
+# as a card), and redacts IBANs and phone numbers. Apply alongside (not
+# instead of) examples/pii-policy-healthcare.yaml — every Ready PIIPolicy's
+# rules are merged into one active set, there's no per-tenant routing yet.
+apiVersion: sentinel.io/v1
+kind: PIIPolicy
+metadata:
+  name: finance-default
+spec:
+  domain: finance
+  rules:
+    - name: CREDIT_CARD
+      type: regex+luhn
+      pattern: '\b\d{13,19}\b'
+      action: MASK
+      maskChar: "X"
+      preserveEnd: 4
+    - name: IBAN
+      type: regex
+      pattern: '\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b'
+      action: REDACT
+    - name: PHONE_NUMBER
+      type: regex
+      pattern: '(\+\d{1,3}[-\s]?\d{9,10})|(\(\d{3}\)[-\s]?\d{3}[-\s]?\d{4})|(\b\d{3}[-\s]\d{3}[-\s]\d{4}\b)'
+      action: REDACT

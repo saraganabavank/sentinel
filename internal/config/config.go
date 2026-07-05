@@ -18,6 +18,9 @@ type ServerConfig struct {
 	Address     string
 	GRPCAddress string
 	Environment string
+	// UIDir is the directory the web UI's static files are served from
+	// (see internal/apiserver's "/ui/" route). Empty disables UI serving.
+	UIDir string
 }
 
 type EtcdConfig struct {

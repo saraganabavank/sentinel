@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,10 @@ type Config struct {
 	ReadTimeout     time.Duration
 	WriteTimeout    time.Duration
 	ShutdownTimeout time.Duration
+	// UIDir is the directory to serve the web UI's static files from at
+	// GET /ui/ (see registerUIRoutes). Empty skips registering the route
+	// entirely, rather than serving an empty/missing directory.
+	UIDir string
 }
 
 type Server interface {
@@ -70,6 +75,9 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 		logger:          logger,
 		mux:             mux,
 	}
+	if cfg.UIDir != "" {
+		registerUIRoutes(mux, cfg.UIDir)
+	}
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/v1/ask", s.handleAsk)
 	mux.HandleFunc("GET /v1/whoami", s.handleWhoami)
@@ -87,7 +95,7 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 	}
 	s.server = &http.Server{
 		Addr:           cfg.Address,
-		Handler:        mux,
+		Handler:        withCORS(mux),
 		ReadTimeout:    cfg.ReadTimeout,
 		WriteTimeout:   cfg.WriteTimeout,
 		IdleTimeout:    60 * time.Second,
@@ -97,7 +105,7 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 }
 
 func (s *HTTPServer) Handler() http.Handler {
-	return s.mux
+	return withCORS(s.mux)
 }
 
 func (s *HTTPServer) Run(ctx context.Context) error {
@@ -314,6 +322,37 @@ func (s *HTTPServer) handleListSecretsRedacted(w http.ResponseWriter, r *http.Re
 	if _, ok := s.authenticate(w, r); !ok {
 		return
 	}
+	if r.URL.Query().Get("watch") == "true" {
+		events, err := s.store.WatchSecrets(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "watch failed", err)
+			return
+		}
+		// Redact even in the streaming path — the same invariant
+		// handleListSecretsRedacted enforces for the plain list: no route,
+		// in any form, ever returns a Secret's plaintext values.
+		out := make(chan watchEvent)
+		go func() {
+			defer close(out)
+			for e := range events {
+				var obj any
+				if e.Object != nil {
+					obj = RedactedSecret{
+						Name:              e.Object.Metadata.Name,
+						AuthType:          e.Object.Spec.AuthType,
+						CreationTimestamp: e.Object.Metadata.CreationTimestamp,
+					}
+				}
+				select {
+				case out <- watchEvent{Type: string(e.Type), Name: path.Base(e.Key), Object: obj}:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}()
+		streamWatch(w, r, out)
+		return
+	}
 	secrets, err := s.store.ListSecrets(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "list failed", err)
@@ -359,9 +398,26 @@ func (s *HTTPServer) handleApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, obj)
 }
 
+// handleResourceList also serves ?watch=true (the same convention the
+// Kubernetes API server uses on its list endpoints): instead of one JSON
+// array, the response becomes a long-lived stream of newline-delimited
+// watchEvent objects, one per change, until the client disconnects.
 func (s *HTTPServer) handleResourceList(endpoint resourceEndpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
+		if r.URL.Query().Get("watch") == "true" {
+			if endpoint.watch == nil {
+				writeJSONError(w, http.StatusNotImplemented, "watch is not supported for this resource", nil)
+				return
+			}
+			events, err := endpoint.watch(r.Context())
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "watch failed", err)
+				return
+			}
+			streamWatch(w, r, events)
 			return
 		}
 		items, err := endpoint.list(r.Context())
@@ -370,6 +426,34 @@ func (s *HTTPServer) handleResourceList(endpoint resourceEndpoint) http.HandlerF
 			return
 		}
 		writeJSON(w, http.StatusOK, items)
+	}
+}
+
+// streamWatch writes one JSON object per line for every event on events,
+// flushing after each one, until events closes or the client disconnects.
+func streamWatch(w http.ResponseWriter, r *http.Request, events <-chan watchEvent) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming not supported", nil)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	enc := json.NewEncoder(w)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			if err := enc.Encode(event); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-r.Context().Done():
+			return
+		}
 	}
 }
 

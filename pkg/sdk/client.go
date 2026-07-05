@@ -29,6 +29,18 @@ type Client interface {
 	Get(ctx context.Context, resource string, name string) (*Response, error)
 	List(ctx context.Context, resource string) (*Response, error)
 	Delete(ctx context.Context, resource string, name string) (*Response, error)
+	Watch(ctx context.Context, resource string) (<-chan WatchEvent, error)
+}
+
+// WatchEvent is one line of a ?watch=true stream: Type is "put" or
+// "delete" (storage.EventType, without importing the server-side storage
+// package into every SDK consumer); Name is always set; Object is the raw
+// resource JSON, nil for a delete (there's nothing to unmarshal from a
+// tombstone — Name is the only way to know which resource was deleted).
+type WatchEvent struct {
+	Type   string          `json:"type"`
+	Name   string          `json:"name"`
+	Object json.RawMessage `json:"object"`
 }
 
 // HTTPClient is the concrete Client implementation, talking to a Sentinel
@@ -61,6 +73,56 @@ func (c *HTTPClient) List(ctx context.Context, resource string) (*Response, erro
 
 func (c *HTTPClient) Delete(ctx context.Context, resource string, name string) (*Response, error) {
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf("/v1/%s/%s", resource, name), nil)
+}
+
+// Watch opens a long-lived GET to /v1/{resource}?watch=true and streams
+// decoded WatchEvents into the returned channel until ctx is canceled, the
+// connection drops, or the server closes it — unlike do, it never reads the
+// whole response body up front, since a watch response has no end. The
+// channel is always closed before Watch's background goroutine exits.
+func (c *HTTPClient) Watch(ctx context.Context, resource string) (<-chan WatchEvent, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/"+resource+"?watch=true", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		payload, _ := io.ReadAll(resp.Body)
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(payload, &errBody)
+		message := errBody.Error
+		if message == "" {
+			message = resp.Status
+		}
+		return nil, fmt.Errorf("%s", message)
+	}
+	out := make(chan WatchEvent)
+	go func() {
+		defer close(out)
+		defer resp.Body.Close()
+		decoder := json.NewDecoder(resp.Body)
+		for {
+			var event WatchEvent
+			if err := decoder.Decode(&event); err != nil {
+				return
+			}
+			select {
+			case out <- event:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
 }
 
 // Identity mirrors auth.Identity for wire decoding without importing the

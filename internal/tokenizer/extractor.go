@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/example/sentinel/internal/llm"
+	"github.com/example/sentinel/internal/pii"
 	"github.com/example/sentinel/internal/vault"
 )
 
@@ -43,17 +44,21 @@ type patternEntity struct {
 	// 16-digit run must be claimed by CARD before ACCT's 9-18-digit
 	// pattern would otherwise also match it.
 	priority int
+	// requiresLuhn rejects a structurally-shaped match that fails the mod-10
+	// checksum instead of vaulting it — without this, any 13-19 digit run
+	// (an invoice number, a reference ID, ...) would get tokenized as a CARD.
+	requiresLuhn bool
 }
 
 var patternList = []patternEntity{
-	{EntityCard, regexp.MustCompile(`\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b`), 0},
-	{EntityAccount, regexp.MustCompile(`\b\d{9,18}\b`), 1},
-	{EntityIBAN, regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b`), 2},
-	{EntitySSN, regexp.MustCompile(`\b\d{3}-?\d{2}-?\d{4}\b`), 3},
-	{EntityPAN, regexp.MustCompile(`\b[A-Z]{5}\d{4}[A-Z]\b`), 4},
-	{EntityIFSC, regexp.MustCompile(`\b[A-Z]{4}0[A-Z0-9]{6}\b`), 5},
-	{EntityPhone, regexp.MustCompile(`(\+\d{1,3}[-\s]?\d{9,10})|(\(\d{3}\)[-\s]?\d{3}[-\s]?\d{4})|(\b\d{3}[-\s]\d{3}[-\s]\d{4}\b)`), 6},
-	{EntityEmail, regexp.MustCompile(`\b[\w.+\-]+@[\w\-]+\.[A-Za-z]{2,}\b`), 7},
+	{EntityCard, regexp.MustCompile(`\b\d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}\b`), 0, true},
+	{EntityAccount, regexp.MustCompile(`\b\d{9,18}\b`), 1, false},
+	{EntityIBAN, regexp.MustCompile(`\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b`), 2, false},
+	{EntitySSN, regexp.MustCompile(`\b\d{3}-?\d{2}-?\d{4}\b`), 3, false},
+	{EntityPAN, regexp.MustCompile(`\b[A-Z]{5}\d{4}[A-Z]\b`), 4, false},
+	{EntityIFSC, regexp.MustCompile(`\b[A-Z]{4}0[A-Z0-9]{6}\b`), 5, false},
+	{EntityPhone, regexp.MustCompile(`(\+\d{1,3}[-\s]?\d{9,10})|(\(\d{3}\)[-\s]?\d{3}[-\s]?\d{4})|(\b\d{3}[-\s]\d{3}[-\s]\d{4}\b)`), 6, false},
+	{EntityEmail, regexp.MustCompile(`\b[\w.+\-]+@[\w\-]+\.[A-Za-z]{2,}\b`), 7, false},
 }
 
 // properNounPair is the trigger for Layer 2: two adjacent capitalized words
@@ -72,15 +77,34 @@ func overlaps(a, b match) bool {
 	return a.start < b.end && b.start < a.end
 }
 
-// extractPatterns finds every pattern match in query, resolves overlaps by
-// priority (highest-priority, then longest, then earliest match wins any
-// contested span), and returns query with each winning match replaced by
-// its vault token.
-func extractPatterns(v *vault.Vault, query string) (string, error) {
+// extractPatterns finds every pattern match in query — both the fixed
+// built-in patternList and any dynamic rules reconciled from PIIPolicy
+// resources (dynamicRules, always given lower priority than every built-in,
+// so an operator-added rule can never surprise-override e.g. CARD>ACCT) —
+// resolves overlaps by priority (highest-priority, then longest, then
+// earliest match wins any contested span), and returns query with each
+// winning match replaced by its vault token.
+func extractPatterns(v *vault.Vault, query string, dynamicRules []pii.Rule) (string, error) {
 	var candidates []match
 	for _, p := range patternList {
 		for _, loc := range p.re.FindAllStringIndex(query, -1) {
+			text := query[loc[0]:loc[1]]
+			if p.requiresLuhn && !pii.IsLuhnValid(text) {
+				continue
+			}
 			candidates = append(candidates, match{start: loc[0], end: loc[1], entityType: p.entityType, priority: p.priority})
+		}
+	}
+	for i, rule := range dynamicRules {
+		if rule.Pattern == nil {
+			continue
+		}
+		for _, loc := range rule.Pattern.FindAllStringIndex(query, -1) {
+			text := query[loc[0]:loc[1]]
+			if rule.Type == pii.RuleRegexLuhn && !pii.IsLuhnValid(text) {
+				continue
+			}
+			candidates = append(candidates, match{start: loc[0], end: loc[1], entityType: rule.Name, priority: len(patternList) + i})
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -147,10 +171,22 @@ type Extractor struct {
 	llm        llm.LLMProvider
 	llmEnabled bool
 	logger     *zap.Logger
+	// engine is optional — nil means every query only ever goes through the
+	// fixed built-in patternList, same "optional enhancement" contract as
+	// the LLM layer.
+	engine *pii.MemoryEngine
 }
 
 func NewExtractor(provider llm.LLMProvider, logger *zap.Logger) *Extractor {
 	return &Extractor{llm: provider, llmEnabled: provider != nil, logger: logger}
+}
+
+// UsePIIEngine wires a PII governance engine (reconciled from PIIPolicy
+// resources) into Layer 1, the same builder-style wiring
+// dataplane.LLMPlanner.WithMCP and dataplane.Service.WithClassifier use.
+func (e *Extractor) UsePIIEngine(engine *pii.MemoryEngine) *Extractor {
+	e.engine = engine
+	return e
 }
 
 // DisableLLM turns off Layer 2 (e.g. in tests), leaving pure pattern-based
@@ -168,7 +204,11 @@ func (e *Extractor) Extract(ctx context.Context, v *vault.Vault, query string) (
 	if ctx.Err() != nil {
 		return Result{}, ctx.Err()
 	}
-	tokenized, err := extractPatterns(v, query)
+	var dynamicRules []pii.Rule
+	if e.engine != nil {
+		dynamicRules = e.engine.Rules()
+	}
+	tokenized, err := extractPatterns(v, query, dynamicRules)
 	if err != nil {
 		return Result{}, fmt.Errorf("tokenizer: pattern extraction: %w", err)
 	}

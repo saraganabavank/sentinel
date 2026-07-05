@@ -155,6 +155,26 @@ func (s *TypedStore) ListSecrets(ctx context.Context) ([]*resource.Secret, error
 	return listTyped[resource.Secret](ctx, s.client, SecretsPrefix)
 }
 
+func (s *TypedStore) GetPIIPolicy(ctx context.Context, name string) (*resource.PIIPolicy, error) {
+	return getTyped[resource.PIIPolicy](ctx, s.client, PIIPolicyKey(name))
+}
+
+func (s *TypedStore) PutPIIPolicy(ctx context.Context, obj *resource.PIIPolicy) error {
+	return putTyped(ctx, s.client, PIIPolicyKey(obj.Metadata.Name), obj)
+}
+
+func (s *TypedStore) DeletePIIPolicy(ctx context.Context, name string) error {
+	return s.client.Delete(ctx, PIIPolicyKey(name))
+}
+
+func (s *TypedStore) WatchPIIPolicies(ctx context.Context) (<-chan WatchEvent[resource.PIIPolicy], error) {
+	return watchTyped[resource.PIIPolicy](ctx, s.client, PIIPoliciesPrefix)
+}
+
+func (s *TypedStore) ListPIIPolicies(ctx context.Context) ([]*resource.PIIPolicy, error) {
+	return listTyped[resource.PIIPolicy](ctx, s.client, PIIPoliciesPrefix)
+}
+
 func (s *TypedStore) GetAuditRecord(ctx context.Context, tenant, date, timestamp, id string) (*resource.AuditRecord, error) {
 	return getTyped[resource.AuditRecord](ctx, s.client, AuditKey(tenant, date, timestamp, id))
 }

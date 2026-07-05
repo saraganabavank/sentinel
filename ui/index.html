@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sentinel</title>
+<script>
+  // Set theme before first paint to avoid a flash of the wrong theme.
+  (function () {
+    try {
+      var raw = localStorage.getItem("sentinel_settings");
+      var settings = raw ? JSON.parse(raw) : {};
+      document.documentElement.dataset.theme = settings.theme || "dark";
+      document.documentElement.dataset.fontSize = settings.fontSize || "medium";
+    } catch (e) {
+      document.documentElement.dataset.theme = "dark";
+      document.documentElement.dataset.fontSize = "medium";
+    }
+  })();
+</script>
+
+<!-- React, ReactDOM, and Babel's in-browser JSX transform via CDN — no
+     build step, no npm dependencies, per the "React via CDN is fine for v1"
+     constraint. Tailwind's CDN build covers styling the same way. -->
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+  :root,
+  html[data-theme="dark"] {
+    --bg: #0d0d0d;
+    --sidebar-bg: #171717;
+    --chat-bg: #1a1a1a;
+    --input-bg: #2d2d2d;
+    --user-msg-bg: #2d2d2d;
+    --border: #333333;
+    --accent: #2563eb;
+    --text-primary: #ececec;
+    --text-secondary: #8e8ea0;
+    --error: #ef4444;
+    --success: #22c55e;
+    color-scheme: dark;
+  }
+  html[data-theme="light"] {
+    --bg: #ffffff;
+    --sidebar-bg: #f9f9f9;
+    --chat-bg: #ffffff;
+    --input-bg: #f4f4f4;
+    --user-msg-bg: #f4f4f4;
+    --border: #e5e5e5;
+    --accent: #2563eb;
+    --text-primary: #111827;
+    --text-secondary: #6b7280;
+    --error: #ef4444;
+    --success: #16a34a;
+    color-scheme: light;
+  }
+  html[data-font-size="small"] { --font-size: 13px; }
+  html[data-font-size="medium"] { --font-size: 15px; }
+  html[data-font-size="large"] { --font-size: 17px; }
+
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.6;
+    background: var(--bg);
+    color: var(--text-primary);
+  }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+  // Babel Standalone's plain `type="text/babel" data-presets="react"` scan
+  // defaults (in the version served by unpkg's @latest at the time of
+  // writing) to the "automatic" JSX runtime, which emits
+  // `import {jsx} from "react/jsx-runtime"` — that fails hard in a bare
+  // <script> tag with no module loader/bundler behind it. Loading and
+  // transforming each file explicitly here, forcing runtime:"classic"
+  // (plain React.createElement calls, matching the global `React` from the
+  // UMD build above), avoids that entirely and isn't at the mercy of
+  // whichever Babel version the CDN happens to resolve to next.
+  (async function loadUI() {
+    const files = [
+      "utils/jwt.js",
+      "utils/time.js",
+      "utils/markdown.js",
+      "hooks/useAuth.js",
+      "hooks/useSentinelAPI.js",
+      "hooks/useProviders.js",
+      "hooks/useConversations.js",
+      "components/ProviderBadge.jsx",
+      "components/LoginScreen.jsx",
+      "components/Message.jsx",
+      "components/InputBar.jsx",
+      "components/ChatArea.jsx",
+      "components/AuditPanel.jsx",
+      "components/SettingsModal.jsx",
+      "components/Sidebar.jsx",
+      "app.jsx",
+    ];
+    for (const file of files) {
+      const source = await fetch(file).then((r) => r.text());
+      const { code } = Babel.transform(source, {
+        filename: file,
+        presets: [["react", { runtime: "classic" }]],
+      });
+      (0, eval)(code);
+    }
+  })().catch((err) => {
+    console.error("Sentinel UI failed to load:", err);
+    document.getElementById("root").innerHTML =
+      '<div style="padding:2rem;color:#ef4444;font-family:system-ui">Failed to load the UI — check the browser console.</div>';
+  });
+</script>
+</body>
+</html>

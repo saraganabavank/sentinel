@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/cmd/sentinelctl/clientconfig"
+	"github.com/example/sentinel/internal/clientconfig"
 	"github.com/example/sentinel/internal/resource"
 )
 
@@ -34,8 +34,16 @@ func NewCmdUseProvider(f *Factory) *cobra.Command {
 			if provider.Status.Phase != resource.PhaseReady {
 				fmt.Printf("Warning: provider %q is not Ready yet (phase=%q) — ask may fail until its controller finishes reconciling.\n", name, provider.Status.Phase)
 			}
-			cfg := &clientconfig.Config{Server: f.Config.Server, Token: f.Config.Token, Subject: f.Config.Subject, Tenant: f.Config.Tenant, Roles: f.Config.Roles, Provider: name}
-			if err := clientconfig.Save(f.ConfigPath, cfg); err != nil {
+			if f.ContextName == "" {
+				return fmt.Errorf("no current context: run `sentinelctl login` first")
+			}
+			ctx := f.Config.FindContext(f.ContextName)
+			if ctx == nil {
+				return fmt.Errorf("context %q not found in sentinelconfig", f.ContextName)
+			}
+			ctx.Provider = name
+			f.Config.UpsertContext(f.ContextName, *ctx)
+			if err := clientconfig.Save(f.ConfigPath, f.Config); err != nil {
 				return fmt.Errorf("save sentinelconfig: %w", err)
 			}
 			fmt.Printf("Using provider %q\n", name)

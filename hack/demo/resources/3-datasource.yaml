@@ -1,0 +1,8 @@
+apiVersion: sentinel.io/v1
+kind: DataSource
+metadata: {name: demo-payment-mcp}
+spec:
+  type: mcp
+  transport: http
+  endpoint: http://127.0.0.1:9102
+  secretRef: demo-mcp-secret

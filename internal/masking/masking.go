@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
+	"sync/atomic"
+
+	"github.com/example/sentinel/internal/pii"
 )
 
 type Rule struct {
@@ -35,6 +39,22 @@ var (
 	accountNumberPattern = regexp.MustCompile(`\b\d{6,}\b`)
 	ssnPattern           = regexp.MustCompile(`\b\d{3}-?\d{2}-?\d{4}\b`)
 )
+
+// activePIIEngine backs MaskText/MaskJSON's free-text sweep. Unlike Masker's
+// field-key rules (threaded per-instance via DefaultEngine/NewEngine),
+// MaskText is called as a bare function from many places with no Masker
+// instance in scope (internal/admission, internal/dataplane) — so this is
+// the one place the package holds mutable state, guarded the same way
+// pii.MemoryEngine guards its own hot-reloadable rule set.
+var activePIIEngine atomic.Pointer[pii.MemoryEngine]
+
+// UsePIIEngine wires a PII governance engine (reconciled from PIIPolicy
+// resources) into MaskText/MaskJSON, letting an operator add REDACT/MASK/
+// HASH coverage for entity types (phone, email, IBAN, a healthcare MRN, ...)
+// beyond the two built-in patterns below, without a Go recompile.
+func UsePIIEngine(engine *pii.MemoryEngine) {
+	activePIIEngine.Store(engine)
+}
 
 func NewEngine(rules []Rule) *Masker {
 	compiled := make(map[string]map[string]string)
@@ -68,23 +88,97 @@ func (m *Masker) Mask(ctx context.Context, req *MaskRequest) (*MaskResponse, err
 	return &MaskResponse{Payload: masked, Masked: changed}, nil
 }
 
+// textMatch is one candidate hit for MaskText's single-pass rewrite: start/
+// end index the *original* text, and render produces its replacement.
+// Candidates are collected from every pattern (built-in and dynamic) before
+// any replacement happens, then overlaps are resolved and the string is
+// rebuilt exactly once — the same approach tokenizer.extractPatterns uses,
+// and for the same reason: replacing built-in and dynamic matches
+// sequentially would let an earlier replacement corrupt a later pattern's
+// view of the text (e.g. accountNumberPattern turning "MRN-123456" into
+// "MRN-****3456" before a dynamic MRN rule ever saw the original digits).
+type textMatch struct {
+	start, end int
+	render     func(matched string) string
+	// priority resolves overlapping matches: lower wins. The two built-ins
+	// always outrank dynamic rules, mirroring extractPatterns' built-ins-
+	// first-in-ties contract.
+	priority int
+}
+
 func MaskText(role, text string) (string, bool) {
 	if strings.EqualFold(role, "auditor") {
 		return text, false
 	}
-	changed := false
-	text = ssnPattern.ReplaceAllStringFunc(text, func(string) string {
-		changed = true
-		return "[REDACTED]"
-	})
-	text = accountNumberPattern.ReplaceAllStringFunc(text, func(match string) string {
-		changed = true
-		if len(match) <= 4 {
-			return "****"
+	var candidates []textMatch
+	for _, loc := range ssnPattern.FindAllStringIndex(text, -1) {
+		candidates = append(candidates, textMatch{loc[0], loc[1], func(string) string { return "[REDACTED]" }, 0})
+	}
+	for _, loc := range accountNumberPattern.FindAllStringIndex(text, -1) {
+		candidates = append(candidates, textMatch{loc[0], loc[1], func(match string) string {
+			if len(match) <= 4 {
+				return "****"
+			}
+			return "****" + match[len(match)-4:]
+		}, 1})
+	}
+	if engine := activePIIEngine.Load(); engine != nil {
+		for i, rule := range engine.Rules() {
+			if rule.Pattern == nil {
+				continue
+			}
+			for _, loc := range rule.Pattern.FindAllStringIndex(text, -1) {
+				matched := text[loc[0]:loc[1]]
+				if rule.Type == pii.RuleRegexLuhn && !pii.IsLuhnValid(matched) {
+					continue
+				}
+				candidates = append(candidates, textMatch{loc[0], loc[1], rule.Apply, 2 + i})
+			}
 		}
-		return "****" + match[len(match)-4:]
+	}
+	if len(candidates) == 0 {
+		return text, false
+	}
+
+	// Longest match wins first: a dynamic rule matching a longer, more
+	// specific span (e.g. "MRN-123456") should win over the generic
+	// accountNumberPattern also matching a shorter substring within it (the
+	// bare "123456") — length is the real signal of specificity here, tier
+	// only breaks a tie between two equal-length candidates.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		li, lj := candidates[i].end-candidates[i].start, candidates[j].end-candidates[j].start
+		if li != lj {
+			return li > lj
+		}
+		if candidates[i].priority != candidates[j].priority {
+			return candidates[i].priority < candidates[j].priority
+		}
+		return candidates[i].start < candidates[j].start
 	})
-	return text, changed
+	var selected []textMatch
+	for _, c := range candidates {
+		conflict := false
+		for _, s := range selected {
+			if c.start < s.end && s.start < c.end {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			selected = append(selected, c)
+		}
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].start < selected[j].start })
+
+	var out strings.Builder
+	cursor := 0
+	for _, m := range selected {
+		out.WriteString(text[cursor:m.start])
+		out.WriteString(m.render(text[m.start:m.end]))
+		cursor = m.end
+	}
+	out.WriteString(text[cursor:])
+	return out.String(), true
 }
 
 // MaskJSON masks arbitrary JSON by role, handling both a top-level object

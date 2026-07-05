@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
 
+	"github.com/example/sentinel/internal/auth"
+	"github.com/example/sentinel/internal/clientconfig"
 	"github.com/example/sentinel/internal/config"
 	"github.com/example/sentinel/internal/runtime"
 )
@@ -42,6 +44,11 @@ func newRootCommand() *cobra.Command {
 				return err
 			}
 			defer app.Close(context.Background())
+			if v.GetBool("client-config.enabled") {
+				if err := writeClientConfig(cmd.Context(), app, cfg, v); err != nil {
+					return fmt.Errorf("write sentinelctl config: %w", err)
+				}
+			}
 			app.Logger.Info("starting sentinel server", zap.String("address", cfg.Server.Address))
 			return app.Server.Run(cmd.Context())
 		},
@@ -49,6 +56,7 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().StringVar(&configFile, "config", "", "path to a Sentinel config file")
 	cmd.Flags().String("server.address", defaultCfg.Server.Address, "HTTP listen address")
 	cmd.Flags().String("server.grpc-address", defaultCfg.Server.GRPCAddress, "gRPC listen address")
+	cmd.Flags().String("server.ui-dir", defaultCfg.Server.UIDir, "directory to serve the web UI from at /ui/ (empty disables UI serving)")
 	cmd.Flags().String("jwt.secret", defaultCfg.JWT.SecretRef, "JWT signing secret")
 	cmd.Flags().String("jwt.issuer", defaultCfg.JWT.Issuer, "JWT issuer")
 	cmd.Flags().String("jwt.audience", defaultCfg.JWT.Audience, "JWT audience")
@@ -70,9 +78,22 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().Bool("tls.enabled", defaultCfg.TLS.Enabled, "enable TLS")
 	cmd.Flags().String("tls.cert-ref", defaultCfg.TLS.CertRef, "TLS cert reference")
 	cmd.Flags().String("tls.key-ref", defaultCfg.TLS.KeyRef, "TLS key reference")
+	// client-config.*: on startup, mint a bootstrap identity token and write
+	// it (with the server URL) to a sentinelctl config file — the same
+	// kubeadm-init-writes-admin.conf handoff kubeconfig does, so a freshly
+	// started server is immediately usable from sentinelctl with no manual
+	// `token issue`/`login` step. Disable with --client-config.enabled=false
+	// for a server an operator doesn't want minting tokens onto local disk.
+	cmd.Flags().Bool("client-config.enabled", true, "write a sentinelctl config file (with a bootstrap token) on startup")
+	cmd.Flags().String("client-config.path", clientconfig.DefaultPath(), "where to write the sentinelctl config file")
+	cmd.Flags().String("client-config.context", "default", "name of the cluster/user/context to write into the sentinelctl config file")
+	cmd.Flags().String("client-config.subject", "admin", "subject of the bootstrap token")
+	cmd.Flags().String("client-config.tenant", "default", "tenant of the bootstrap token")
+	cmd.Flags().StringSlice("client-config.roles", []string{"support", "auditor"}, "roles of the bootstrap token")
 
 	_ = v.BindPFlag("server.address", cmd.Flags().Lookup("server.address"))
 	_ = v.BindPFlag("server.grpc-address", cmd.Flags().Lookup("server.grpc-address"))
+	_ = v.BindPFlag("server.ui-dir", cmd.Flags().Lookup("server.ui-dir"))
 	_ = v.BindPFlag("jwt.secret", cmd.Flags().Lookup("jwt.secret"))
 	_ = v.BindPFlag("jwt.issuer", cmd.Flags().Lookup("jwt.issuer"))
 	_ = v.BindPFlag("jwt.audience", cmd.Flags().Lookup("jwt.audience"))
@@ -94,10 +115,75 @@ func newRootCommand() *cobra.Command {
 	_ = v.BindPFlag("tls.enabled", cmd.Flags().Lookup("tls.enabled"))
 	_ = v.BindPFlag("tls.cert-ref", cmd.Flags().Lookup("tls.cert-ref"))
 	_ = v.BindPFlag("tls.key-ref", cmd.Flags().Lookup("tls.key-ref"))
+	_ = v.BindPFlag("client-config.enabled", cmd.Flags().Lookup("client-config.enabled"))
+	_ = v.BindPFlag("client-config.path", cmd.Flags().Lookup("client-config.path"))
+	_ = v.BindPFlag("client-config.context", cmd.Flags().Lookup("client-config.context"))
+	_ = v.BindPFlag("client-config.subject", cmd.Flags().Lookup("client-config.subject"))
+	_ = v.BindPFlag("client-config.tenant", cmd.Flags().Lookup("client-config.tenant"))
+	_ = v.BindPFlag("client-config.roles", cmd.Flags().Lookup("client-config.roles"))
 	v.SetEnvPrefix("SENTINEL")
 	v.AutomaticEnv()
 	cmd.SetContext(signalContext())
 	return cmd
+}
+
+// writeClientConfig mints a bootstrap identity token straight from the
+// running server's own auth.Manager (app.JWT — the exact same signer
+// ValidateJWT checks incoming requests against, so this is a real,
+// immediately-usable token, not a separate/parallel auth mechanism) and
+// merges a cluster/user/context for it into the sentinelctl config file,
+// then makes that context current — the same kubeadm-init-writes-admin.conf
+// handoff kubeconfig does, except merged rather than overwritten, so running
+// a second server (a different --client-config.context) doesn't clobber a
+// context you already have pointed at another one. This doesn't touch or
+// weaken authentication in any way: every /v1 request still goes through
+// HTTPServer.authenticate exactly as before — this only automates the step
+// of getting a valid token onto disk for sentinelctl to pick up.
+func writeClientConfig(ctx context.Context, app *runtime.App, cfg config.Config, v *viper.Viper) error {
+	identity := auth.Identity{
+		Subject: v.GetString("client-config.subject"),
+		Tenant:  v.GetString("client-config.tenant"),
+		Roles:   v.GetStringSlice("client-config.roles"),
+		Claims:  map[string]any{"issued_by": "sentinel-server"},
+	}
+	token, err := app.JWT.Issue(ctx, identity)
+	if err != nil {
+		return err
+	}
+	scheme := "http"
+	if cfg.TLS.Enabled {
+		scheme = "https"
+	}
+	path := v.GetString("client-config.path")
+	name := v.GetString("client-config.context")
+
+	fileCfg, err := clientconfig.Load(path)
+	if err != nil {
+		return fmt.Errorf("load existing sentinelctl config: %w", err)
+	}
+	fileCfg.UpsertCluster(name, clientconfig.Cluster{Server: scheme + "://" + cfg.Server.Address})
+	fileCfg.UpsertUser(name, clientconfig.User{
+		Token:   token,
+		Subject: identity.Subject,
+		Tenant:  identity.Tenant,
+		Roles:   identity.Roles,
+	})
+	// Preserve a previously chosen provider for this same context (e.g. the
+	// server just restarted) instead of clearing it on every startup.
+	provider := ""
+	if existing := fileCfg.FindContext(name); existing != nil {
+		provider = existing.Provider
+	}
+	fileCfg.UpsertContext(name, clientconfig.Context{Cluster: name, User: name, Provider: provider})
+	fileCfg.CurrentContext = name
+
+	if err := clientconfig.Save(path, fileCfg); err != nil {
+		return err
+	}
+	app.Logger.Info("wrote sentinelctl config", zap.String("path", path), zap.String("context", name))
+	fmt.Printf("sentinelctl is ready to use — context %q written to %s\n", name, path)
+	fmt.Printf("(sentinelctl reads this automatically; override with $SENTINELCONFIG or --sentinelconfig, or switch contexts with `sentinelctl config use-context`)\n")
+	return nil
 }
 
 func signalContext() context.Context {

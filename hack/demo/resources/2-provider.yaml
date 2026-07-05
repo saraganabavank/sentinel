@@ -1,0 +1,10 @@
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata: {name: demo-llm}
+spec:
+  provider: openai
+  model: gpt-4o
+  endpoint: http://127.0.0.1:9101/v1/chat/completions
+  method: POST
+  secretRef: demo-llm-secret
+  authType: Bearer

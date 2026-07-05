@@ -1,0 +1,20 @@
+# A healthcare-flavored PII governance profile — swapped in for a HIPAA
+# deployment without touching a line of Go, the whole point of PIIPolicy
+# being a resource rather than a hardcoded rule list. Hashes the insurance
+# claim number (so it stays useful as a join key across records without
+# revealing it) and redacts the medical record number outright.
+apiVersion: sentinel.io/v1
+kind: PIIPolicy
+metadata:
+  name: healthcare-default
+spec:
+  domain: healthcare
+  rules:
+    - name: US_HEALTH_INSURANCE_CLAIM_NUMBER
+      type: regex
+      pattern: '\b[A-Z0-9]{9,11}\b'
+      action: HASH
+    - name: MEDICAL_RECORD_NUMBER
+      type: regex
+      pattern: '\bMRN-\d{6,8}\b'
+      action: REDACT

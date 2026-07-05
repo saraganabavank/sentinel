@@ -22,11 +22,6 @@ type Validator interface {
 	ValidateJWT(ctx context.Context, token string) (*Identity, error)
 }
 
-type PasswordHasher interface {
-	Hash(password string) (string, error)
-	Compare(hash string, password string) error
-}
-
 type Claims struct {
 	Tenant string         `json:"tenant"`
 	Roles  []string       `json:"roles"`

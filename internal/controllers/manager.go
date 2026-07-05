@@ -19,6 +19,7 @@ type Manager struct {
 	Datasource *DatasourceController
 	Tool       *ToolController
 	Policy     *PolicyController
+	PIIPolicy  *PIIPolicyController
 	Secret     *SecretController
 	Audit      *AuditController
 }
@@ -31,6 +32,7 @@ type ManagerOptions struct {
 	MCPRegistry     mcp.MCPRegistry
 	PolicyEngine    PolicyReloader
 	Authorizer      RoleSetter
+	PIIEngine       PIIReloader
 	// NATSConn and AuditSubject are optional: when NATSConn is nil the
 	// AuditController is not started, since there is no fan-out to consume.
 	NATSConn     *nats.Conn
@@ -43,6 +45,7 @@ func NewManager(opts ManagerOptions) *Manager {
 	datasource := NewDatasourceController(opts.Store, opts.DatasourceCache, opts.MCPRegistry, opts.Logger)
 	tool := NewToolController(opts.Store, opts.ToolCache, opts.Logger)
 	policyController := NewPolicyController(opts.Store, opts.PolicyEngine, opts.Authorizer, opts.Logger)
+	piiPolicyController := NewPIIPolicyController(opts.Store, opts.PIIEngine, opts.Logger)
 	secret := NewSecretController(opts.Store, provider, datasource, opts.Logger)
 	var auditController *AuditController
 	if opts.NATSConn != nil {
@@ -53,6 +56,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		Datasource: datasource,
 		Tool:       tool,
 		Policy:     policyController,
+		PIIPolicy:  piiPolicyController,
 		Secret:     secret,
 		Audit:      auditController,
 	}
@@ -61,7 +65,7 @@ func NewManager(opts ManagerOptions) *Manager {
 // Run starts every controller and blocks until ctx is cancelled and all of
 // them have drained, returning the first fatal startup error, if any.
 func (m *Manager) Run(ctx context.Context) error {
-	all := []Controller{m.Provider, m.Datasource, m.Tool, m.Policy, m.Secret}
+	all := []Controller{m.Provider, m.Datasource, m.Tool, m.Policy, m.PIIPolicy, m.Secret}
 	if m.Audit != nil {
 		all = append(all, m.Audit)
 	}

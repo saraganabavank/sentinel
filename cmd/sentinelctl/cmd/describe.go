@@ -6,7 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/example/sentinel/internal/apiserver"
 	"github.com/example/sentinel/internal/resource"
+	"github.com/example/sentinel/pkg/sdk"
 )
 
 func NewCmdDescribe(f *Factory) *cobra.Command {
@@ -22,13 +24,44 @@ func NewCmdDescribe(f *Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := f.Client().Get(cmd.Context(), plural, args[1])
+			name := args[1]
+			client := f.Client()
+			// Secrets have no GET-by-name route (they're write-only — see
+			// newSecretApplyEndpoint) — describe them from the redacted
+			// list instead, same as `get secrets` does.
+			if plural == "secrets" {
+				return describeSecret(cmd, client, name)
+			}
+			resp, err := client.Get(cmd.Context(), plural, name)
 			if err != nil {
 				return err
 			}
 			return printDescribe(plural, resp.Payload)
 		},
 	}
+}
+
+func describeSecret(cmd *cobra.Command, client *sdk.HTTPClient, name string) error {
+	resp, err := client.List(cmd.Context(), "secrets")
+	if err != nil {
+		return fmt.Errorf("list secrets: %w", err)
+	}
+	items, err := decodeList[apiserver.RedactedSecret](resp.Payload, false)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.Name != name {
+			continue
+		}
+		fmt.Printf("Name:         %s\n", item.Name)
+		fmt.Printf("Kind:         Secret\n")
+		fmt.Printf("Auth Type:    %s\n", item.AuthType)
+		fmt.Printf("Age:          %s\n", ageString(item.CreationTimestamp))
+		fmt.Println("(values are write-only — Sentinel never returns them over HTTP)")
+		return nil
+	}
+	return fmt.Errorf("secret %q not found", name)
 }
 
 func printDescribe(plural string, payload []byte) error {
@@ -91,6 +124,26 @@ func printDescribe(plural string, payload []byte) error {
 			fmt.Printf("  %s\n", ds.Name)
 			fmt.Printf("    Allowed:  %s\n", joinOrDash(ds.AllowedTools))
 			fmt.Printf("    Denied:   %s\n", joinOrDash(ds.DeniedTools))
+		}
+		printStatus(p.Status)
+	case "piipolicies":
+		var p resource.PIIPolicy
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return err
+		}
+		fmt.Printf("Name:         %s\n", p.Metadata.Name)
+		fmt.Printf("API Version:  %s\n", p.APIVersion)
+		fmt.Printf("Kind:         %s\n", p.Kind)
+		fmt.Printf("Domain:       %s\n", p.Spec.Domain)
+		fmt.Println("Rules:")
+		if len(p.Spec.Rules) == 0 {
+			fmt.Println("  <none>")
+		}
+		for _, rule := range p.Spec.Rules {
+			fmt.Printf("  %s\n", rule.Name)
+			fmt.Printf("    Type:     %s\n", rule.Type)
+			fmt.Printf("    Pattern:  %s\n", rule.Pattern)
+			fmt.Printf("    Action:   %s\n", rule.Action)
 		}
 		printStatus(p.Status)
 	}

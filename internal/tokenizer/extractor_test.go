@@ -3,10 +3,12 @@ package tokenizer
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/example/sentinel/internal/llm"
+	"github.com/example/sentinel/internal/pii"
 	"github.com/example/sentinel/internal/vault"
 )
 
@@ -187,6 +189,100 @@ func TestExtractLLMLayerNeverRunsWhenNoProperNouns(t *testing.T) {
 	}
 	if strings.Contains(result.Tokenized, "should not be called") {
 		t.Fatal("LLM layer should not have run without a proper-noun trigger")
+	}
+}
+
+func TestExtractCardRequiresLuhnFallsBackToAccount(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "card 1234123412341234 was declined")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, EntityCard+"-") {
+		t.Fatalf("expected a Luhn-invalid 16-digit run NOT to be tagged CARD, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, EntityAccount+"-") {
+		t.Fatalf("expected the Luhn-invalid run to still be tokenized as ACCT, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractCardAcceptsLuhnValidNumber(t *testing.T) {
+	v := vault.New()
+	e := NewExtractor(nil, nil)
+	result, err := e.Extract(context.Background(), v, "card 4111111111111111 was declined")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if !strings.Contains(result.Tokenized, EntityCard+"-") {
+		t.Fatalf("expected a Luhn-valid 16-digit run to be tagged CARD, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractDynamicRuleFromPIIEngineTokenizesUnknownEntity(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "healthcare-default", Rules: []pii.Rule{
+			{Name: "MEDICAL_RECORD_NUMBER", Type: pii.RuleRegex, Pattern: regexp.MustCompile(`\bMRN-\d{6}\b`), Action: pii.ActionRedact},
+		}},
+	})
+	e := NewExtractor(nil, nil).UsePIIEngine(engine)
+	result, err := e.Extract(context.Background(), v, "patient record MRN-123456 needs review")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "MRN-123456") {
+		t.Fatalf("expected the dynamic-rule entity to be replaced, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, "MEDICAL_RECORD_NUMBER-") {
+		t.Fatalf("expected a MEDICAL_RECORD_NUMBER- token from the dynamic rule, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractDynamicRuleWithLuhnRejectsInvalidMatch(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "finance-default", Rules: []pii.Rule{
+			{Name: "CUSTOM_CARD", Type: pii.RuleRegexLuhn, Pattern: regexp.MustCompile(`\b\d{13,19}\b`), Action: pii.ActionMask},
+		}},
+	})
+	e := NewExtractor(nil, nil).UsePIIEngine(engine)
+	result, err := e.Extract(context.Background(), v, "ref 1234123412341234 was declined")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "CUSTOM_CARD-") {
+		t.Fatal("expected a Luhn-invalid match to be rejected by a regex+luhn dynamic rule")
+	}
+	// It still gets tokenized by the built-in ACCT pattern, just not by the
+	// rejected dynamic rule.
+	if !strings.Contains(result.Tokenized, EntityAccount+"-") {
+		t.Fatalf("expected the built-in ACCT pattern to still tokenize it, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractBuiltInPatternsOutrankDynamicRulesOnOverlap(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	// A dynamic rule that would also match a 9-18 digit account number —
+	// the built-in ACCT pattern must win the overlap, not this one.
+	engine.Reload([]pii.Document{
+		{Name: "custom", Rules: []pii.Rule{
+			{Name: "CUSTOM_NUMBER", Type: pii.RuleRegex, Pattern: regexp.MustCompile(`\b\d{9,18}\b`), Action: pii.ActionRedact},
+		}},
+	})
+	e := NewExtractor(nil, nil).UsePIIEngine(engine)
+	result, err := e.Extract(context.Background(), v, "account 1234567890 is under review")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if !strings.Contains(result.Tokenized, EntityAccount+"-") {
+		t.Fatalf("expected the built-in ACCT pattern to win the overlap, got: %s", result.Tokenized)
+	}
+	if strings.Contains(result.Tokenized, "CUSTOM_NUMBER-") {
+		t.Fatalf("expected the dynamic rule to lose the overlap to the built-in pattern, got: %s", result.Tokenized)
 	}
 }
 

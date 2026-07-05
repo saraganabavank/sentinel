@@ -20,6 +20,7 @@ import (
 	"github.com/example/sentinel/internal/llm"
 	"github.com/example/sentinel/internal/masking"
 	"github.com/example/sentinel/internal/mcp"
+	"github.com/example/sentinel/internal/pii"
 	"github.com/example/sentinel/internal/policy"
 	"github.com/example/sentinel/internal/rbac"
 	"github.com/example/sentinel/internal/resource"
@@ -94,6 +95,13 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	if err := seedDefaultPolicies(ctx, typedStore, defaultPolicies); err != nil {
 		return nil, err
 	}
+	// piiEngine holds every reconciled PIIPolicy resource's rules, consulted
+	// by both entityExtractor (input-side vaulting) and masking's
+	// package-level free-text sweep (output-side redact/mask/hash) below —
+	// see internal/pii's package doc for why Action only applies on the
+	// output side.
+	piiEngine := pii.NewMemoryEngine()
+	masking.UsePIIEngine(piiEngine)
 
 	jwtManager := auth.NewManager(cfg.JWT.SecretRef, cfg.JWT.Issuer, cfg.JWT.Audience, time.Duration(cfg.JWT.TTLSeconds)*time.Second)
 	toolRegistry := tools.NewMemoryRegistry()
@@ -128,7 +136,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	// has no model wired in yet, same known limitation as queryClassifier
 	// above — Layer 1 (pattern matching: account numbers, SSNs, cards,
 	// IBANs, PANs, IFSCs, phone numbers, emails) is always active.
-	entityExtractor := tokenizer.NewExtractor(nil, logger)
+	entityExtractor := tokenizer.NewExtractor(nil, logger).UsePIIEngine(piiEngine)
 	dataService := dataplane.NewService(promptBuilder, planner, permissions, tokenizingExecutor, responseBuilder).
 		WithClassifier(queryClassifier).
 		WithTokenizer(entityExtractor)
@@ -155,7 +163,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	}
 	auditBus := audit.NewBus(sinks...)
 
-	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address}, admissionChain, dataService, auditBus, typedStore, jwtManager, logger)
+	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir}, admissionChain, dataService, auditBus, typedStore, jwtManager, logger)
 
 	manager := controllers.NewManager(controllers.ManagerOptions{
 		Store:           typedStore,
@@ -165,6 +173,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 		MCPRegistry:     mcpRegistry,
 		PolicyEngine:    policyEngine,
 		Authorizer:      authorizer,
+		PIIEngine:       piiEngine,
 		NATSConn:        natsConn,
 		AuditSubject:    cfg.NATS.SubjectPrefix,
 		Logger:          logger,

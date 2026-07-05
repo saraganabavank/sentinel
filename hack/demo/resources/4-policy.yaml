@@ -1,0 +1,11 @@
+apiVersion: sentinel.io/v1
+kind: Policy
+metadata: {name: support-policy}
+spec:
+  role: support
+  allowedDataSources:
+    - name: demo-payment-mcp
+      allowedTools: [search_transactions]
+      deniedTools: []
+    - name: default
+      allowedTools: [SearchTransactions]

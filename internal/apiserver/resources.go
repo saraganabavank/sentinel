@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -23,6 +24,43 @@ type resourceEndpoint struct {
 	get    func(ctx context.Context, name string) (any, error)
 	apply  func(ctx context.Context, data []byte) (any, error)
 	delete func(ctx context.Context, name string) error
+	watch  func(ctx context.Context) (<-chan watchEvent, error)
+}
+
+// watchEvent is the shape streamed (one JSON object per line) by
+// GET /v1/{plural}?watch=true — a normalized, ndjson-friendly view of
+// storage.WatchEvent[T]. Type is the underlying storage.EventType
+// ("put"/"delete"); Name is always set (extracted from the storage key),
+// since it's the only way to know which resource a delete refers to once
+// Object is nil (there is no content to unmarshal from a tombstone).
+type watchEvent struct {
+	Type   string `json:"type"`
+	Name   string `json:"name"`
+	Object any    `json:"object"`
+}
+
+// watchClosure adapts a typed storage.TypedStore.WatchXxx method (returning
+// <-chan storage.WatchEvent[T]) into the type-erased shape resourceEndpoint
+// needs, the same way list/get/apply are adapted above.
+func watchClosure[T any](fn func(ctx context.Context) (<-chan storage.WatchEvent[T], error)) func(ctx context.Context) (<-chan watchEvent, error) {
+	return func(ctx context.Context) (<-chan watchEvent, error) {
+		events, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(chan watchEvent)
+		go func() {
+			defer close(out)
+			for e := range events {
+				select {
+				case out <- watchEvent{Type: string(e.Type), Name: path.Base(e.Key), Object: e.Object}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out, nil
+	}
 }
 
 func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
@@ -39,6 +77,7 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 					func(o *resource.LLMProvider) *resource.ObjectMeta { return &o.Metadata })
 			},
 			delete: store.DeleteLLMProvider,
+			watch:  watchClosure(store.WatchLLMProviders),
 		},
 		{
 			plural: "datasources",
@@ -52,6 +91,7 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 					func(o *resource.DataSource) *resource.ObjectMeta { return &o.Metadata })
 			},
 			delete: store.DeleteDataSource,
+			watch:  watchClosure(store.WatchDataSources),
 		},
 		{
 			plural: "tools",
@@ -65,6 +105,7 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 					func(o *resource.Tool) *resource.ObjectMeta { return &o.Metadata })
 			},
 			delete: store.DeleteTool,
+			watch:  watchClosure(store.WatchTools),
 		},
 		{
 			plural: "policies",
@@ -78,6 +119,21 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 					func(o *resource.Policy) *resource.ObjectMeta { return &o.Metadata })
 			},
 			delete: store.DeletePolicy,
+			watch:  watchClosure(store.WatchPolicies),
+		},
+		{
+			plural: "piipolicies",
+			kind:   "PIIPolicy",
+			list:   func(ctx context.Context) (any, error) { return store.ListPIIPolicies(ctx) },
+			get:    func(ctx context.Context, name string) (any, error) { return store.GetPIIPolicy(ctx, name) },
+			apply: func(ctx context.Context, data []byte) (any, error) {
+				return applyResource(ctx, data, store.GetPIIPolicy, store.PutPIIPolicy,
+					func(o *resource.PIIPolicy) string { return o.Metadata.Name },
+					func(o *resource.PIIPolicy) *resource.Status { return &o.Status },
+					func(o *resource.PIIPolicy) *resource.ObjectMeta { return &o.Metadata })
+			},
+			delete: store.DeletePIIPolicy,
+			watch:  watchClosure(store.WatchPIIPolicies),
 		},
 	}
 }

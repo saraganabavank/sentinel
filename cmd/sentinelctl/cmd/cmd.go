@@ -11,21 +11,26 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/example/sentinel/cmd/sentinelctl/clientconfig"
+	"github.com/example/sentinel/internal/clientconfig"
 	"github.com/example/sentinel/internal/config"
 	"github.com/example/sentinel/pkg/sdk"
 )
 
 // Factory threads the resolved server/token/provider (flag > env >
-// sentinelconfig > default, in that precedence order) into every subcommand,
-// the way kubectl threads cmdutil.Factory into each NewCmdXxx constructor.
+// sentinelconfig context > default, in that precedence order) into every
+// subcommand, the way kubectl threads cmdutil.Factory into each NewCmdXxx
+// constructor.
 type Factory struct {
 	Viper      *viper.Viper
 	ConfigPath string
-	// Config is the sentinelconfig file as loaded at startup. Commands that
-	// rewrite the file (login, use-provider) start from this so they only
-	// touch their own field and never clobber the rest of it.
+	// Config is the full multi-context sentinelconfig file as loaded at
+	// startup. Commands that rewrite it (login, use-provider, config
+	// set-*) start from this so they only touch their own cluster/user/
+	// context and never clobber the rest of it.
 	Config *clientconfig.Config
+	// ContextName is whichever context actually got resolved for this
+	// invocation (the --context flag if set, else Config.CurrentContext).
+	ContextName string
 }
 
 func (f *Factory) Client() *sdk.HTTPClient {
@@ -76,9 +81,15 @@ func NewSentinelctlCommand() *cobra.Command {
 				return fmt.Errorf("load sentinelconfig: %w", err)
 			}
 			factory.Config = cfg
-			v.SetDefault("server", firstNonEmpty(cfg.Server, "http://127.0.0.1:8080"))
-			v.SetDefault("token", cfg.Token)
-			v.SetDefault("provider", cfg.Provider)
+			contextName, _ := cmd.Flags().GetString("context")
+			resolved, err := cfg.Resolve(contextName)
+			if err != nil {
+				return fmt.Errorf("resolve sentinelconfig: %w", err)
+			}
+			factory.ContextName = resolved.ContextName
+			v.SetDefault("server", firstNonEmpty(resolved.Server, "http://127.0.0.1:8080"))
+			v.SetDefault("token", resolved.Token)
+			v.SetDefault("provider", resolved.Provider)
 			return nil
 		},
 	}
@@ -88,6 +99,7 @@ func NewSentinelctlCommand() *cobra.Command {
 	flags.String("token", "", "bearer token (overrides sentinelconfig)")
 	flags.String("provider", "", "LLM provider name to use (overrides sentinelconfig; see `sentinelctl use-provider`)")
 	flags.String("sentinelconfig", "", "path to the sentinelctl config file (default $SENTINELCONFIG or ~/.sentinel/config.yaml)")
+	flags.String("context", "", "name of the sentinelconfig context to use (default: current-context)")
 	_ = v.BindPFlag("server", flags.Lookup("server"))
 	_ = v.BindPFlag("token", flags.Lookup("token"))
 	_ = v.BindPFlag("provider", flags.Lookup("provider"))
@@ -99,9 +111,11 @@ func NewSentinelctlCommand() *cobra.Command {
 	root.AddCommand(NewCmdApply(factory))
 	root.AddCommand(NewCmdGet(factory))
 	root.AddCommand(NewCmdDescribe(factory))
+	root.AddCommand(NewCmdEdit(factory))
 	root.AddCommand(NewCmdAsk(factory))
 	root.AddCommand(NewCmdAudit(factory))
 	root.AddCommand(NewCmdToken(config.Default()))
+	root.AddCommand(NewCmdConfig(factory))
 	return root
 }
 

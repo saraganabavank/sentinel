@@ -20,13 +20,14 @@ var resourceAliases = map[string]string{
 	"tool": "tools", "tools": "tools",
 	"policy": "policies", "policies": "policies",
 	"secret": "secrets", "secrets": "secrets",
+	"piipolicy": "piipolicies", "piipolicies": "piipolicies",
 }
 
 func normalizeResourceType(raw string) (string, error) {
 	if plural, ok := resourceAliases[strings.ToLower(strings.TrimSpace(raw))]; ok {
 		return plural, nil
 	}
-	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|tools|policies|secrets)", raw)
+	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|tools|policies|secrets|piipolicies)", raw)
 }
 
 func decodeList[T any](payload []byte, single bool) ([]T, error) {
