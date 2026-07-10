@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/example/sentinel/internal/tracelog"
 )
 
 // HTTPProviderConfig configures a generic OpenAI-chat-completions-compatible
@@ -115,6 +117,7 @@ func (p *HTTPProvider) Generate(ctx context.Context, req *GenerateRequest) (*Gen
 	if err != nil {
 		return nil, err
 	}
+	tracelog.Emit("LLM", fmt.Sprintf("provider=%s model=%s status=%s", p.cfg.Name, p.cfg.Model, resp.Status), body, payload)
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("provider %q returned %s: %s", p.cfg.Name, resp.Status, strings.TrimSpace(string(payload)))
 	}
@@ -133,10 +136,27 @@ func (p *HTTPProvider) Generate(ctx context.Context, req *GenerateRequest) (*Gen
 	// want plain text back (the query classifier's single-word replies)
 	// get Text populated either way, with no forced error.
 	var intent toolIntent
-	if err := json.Unmarshal([]byte(text), &intent); err == nil {
+	if err := json.Unmarshal([]byte(stripCodeFence(text)), &intent); err == nil {
 		return &GenerateResponse{Text: text, ToolName: intent.Tool, Args: intent.Args}, nil
 	}
 	return &GenerateResponse{Text: text}, nil
+}
+
+// stripCodeFence unwraps a real model's habit of answering a "reply with
+// JSON only" instruction as a fenced ```json ... ``` block anyway (unlike
+// the demo's fake_llm, which always emits bare JSON) — text is returned
+// unchanged if it isn't fenced.
+func stripCodeFence(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "```") {
+		return text
+	}
+	trimmed = strings.TrimPrefix(trimmed, "```")
+	if newline := strings.IndexByte(trimmed, '\n'); newline != -1 && len(strings.TrimSpace(trimmed[:newline])) <= len("json") {
+		trimmed = trimmed[newline+1:]
+	}
+	trimmed = strings.TrimSuffix(strings.TrimSpace(trimmed), "```")
+	return strings.TrimSpace(trimmed)
 }
 
 func (p *HTTPProvider) authHeader() (header, value string) {

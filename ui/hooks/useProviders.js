@@ -7,9 +7,19 @@ window.Sentinel.useProviders = function useProviders(api, token, pollMs = 0) {
   const [providers, setProviders] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
+  // Belt-and-suspenders against any future re-render storm re-triggering
+  // this effect faster than the network can respond: skip a call while one
+  // is already in flight, and never start another within 1s of the last one
+  // finishing. Caps request rate outright instead of relying solely on
+  // refresh/api having a stable identity (see useSentinelAPI.js, whose
+  // object used to be recreated every render and drove this into
+  // ERR_INSUFFICIENT_RESOURCES).
+  const inFlightRef = React.useRef(false);
+  const lastFetchAtRef = React.useRef(0);
 
   const refresh = React.useCallback(async () => {
-    if (!token) return;
+    if (!token || inFlightRef.current || Date.now() - lastFetchAtRef.current < 1000) return;
+    inFlightRef.current = true;
     setLoading(true);
     try {
       const list = await api.listProviders();
@@ -19,6 +29,8 @@ window.Sentinel.useProviders = function useProviders(api, token, pollMs = 0) {
       setError(err.message);
     } finally {
       setLoading(false);
+      inFlightRef.current = false;
+      lastFetchAtRef.current = Date.now();
     }
   }, [api, token]);
 

@@ -47,11 +47,14 @@ func main() {
 		switch {
 		case strings.Contains(system, "Choose exactly one tool"):
 			tokens := tokenPattern.FindAllString(user, -1)
-			args := map[string]any{"status": "failed"}
+			// FAILED (uppercase) + accountNumber match banking-mcp's real
+			// search_transactions schema (hack/demo/fakemcp/internal/tools) --
+			// it rejects unknown fields and lowercase enum values outright.
+			args := map[string]any{"status": "FAILED"}
 			for _, tok := range tokens {
 				switch {
 				case strings.HasPrefix(tok, "ACCT-"):
-					args["account_id"] = tok
+					args["accountNumber"] = tok
 				case strings.HasPrefix(tok, "CUST_NAME-"):
 					args["customer_name"] = tok
 				}

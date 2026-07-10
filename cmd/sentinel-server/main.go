@@ -78,6 +78,8 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().Bool("tls.enabled", defaultCfg.TLS.Enabled, "enable TLS")
 	cmd.Flags().String("tls.cert-ref", defaultCfg.TLS.CertRef, "TLS cert reference")
 	cmd.Flags().String("tls.key-ref", defaultCfg.TLS.KeyRef, "TLS key reference")
+	cmd.Flags().String("pii.gliner-endpoint", defaultCfg.PII.GLiNEREndpoint, "gRPC target (host:port) of the GLiNER PII detection service (see services/gliner/); empty disables ML-based (RuleML) entity detection")
+	cmd.Flags().Int("pii.gliner-timeout-ms", defaultCfg.PII.GLiNERTimeoutMillis, "timeout in milliseconds for a GLiNER detect call")
 	// client-config.*: on startup, mint a bootstrap identity token and write
 	// it (with the server URL) to a sentinelctl config file — the same
 	// kubeadm-init-writes-admin.conf handoff kubeconfig does, so a freshly
@@ -115,6 +117,8 @@ func newRootCommand() *cobra.Command {
 	_ = v.BindPFlag("tls.enabled", cmd.Flags().Lookup("tls.enabled"))
 	_ = v.BindPFlag("tls.cert-ref", cmd.Flags().Lookup("tls.cert-ref"))
 	_ = v.BindPFlag("tls.key-ref", cmd.Flags().Lookup("tls.key-ref"))
+	_ = v.BindPFlag("pii.gliner-endpoint", cmd.Flags().Lookup("pii.gliner-endpoint"))
+	_ = v.BindPFlag("pii.gliner-timeout-ms", cmd.Flags().Lookup("pii.gliner-timeout-ms"))
 	_ = v.BindPFlag("client-config.enabled", cmd.Flags().Lookup("client-config.enabled"))
 	_ = v.BindPFlag("client-config.path", cmd.Flags().Lookup("client-config.path"))
 	_ = v.BindPFlag("client-config.context", cmd.Flags().Lookup("client-config.context"))

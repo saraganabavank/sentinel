@@ -1,11 +1,15 @@
-// A small, hand-rolled markdown renderer that outputs React elements
-// directly (never dangerouslySetInnerHTML / raw HTML strings) — since this
-// renders LLM-generated text, going through React's own text-node escaping
-// is what keeps a crafted response from ever executing as HTML/script.
-// Supports: **bold**, `inline code`, fenced ``` code blocks, bullet lists,
-// numbered lists, simple "| a | b |" tables, and paragraphs. Anything else
-// falls back to a plain paragraph — good enough for the kinds of answers
-// Sentinel actually produces (prose, transaction tables, short lists).
+// The block-level markdown renderer used by components/renderers/
+// MarkdownBlock.jsx. Operates on "markdown" chunks already separated from
+// fenced code / chart-json / card-json / math blocks by
+// utils/parseMessage.js -- this file only ever sees headings, blockquotes,
+// lists, tables, and paragraphs.
+//
+// Outputs React elements directly (never dangerouslySetInnerHTML / raw HTML
+// strings) -- since this renders LLM-generated text, going through React's
+// own text-node escaping is what keeps a crafted response from ever
+// executing as HTML/script. (components/renderers/MathBlock.jsx and
+// CodeBlock.jsx are the deliberate, narrow exceptions to this, each with
+// their own safety argument.)
 window.Sentinel = window.Sentinel || {};
 
 window.Sentinel.markdown = {
@@ -16,36 +20,58 @@ window.Sentinel.markdown = {
     let i = 0;
     let key = 0;
 
+    const HEADING_CLASS = {
+      1: "text-2xl font-semibold my-3",
+      2: "text-xl font-semibold my-2.5",
+      3: "text-lg font-semibold my-2",
+      4: "text-base font-semibold my-2",
+      5: "text-base font-medium my-1.5",
+      6: "text-sm font-medium my-1.5",
+    };
+
     while (i < lines.length) {
       const line = lines[i];
+      const trimmed = line.trim();
 
-      if (line.trim() === "") {
+      if (trimmed === "") {
         i++;
         continue;
       }
 
-      // Fenced code block
-      if (line.trim().startsWith("```")) {
-        const lang = line.trim().slice(3).trim();
-        const codeLines = [];
-        i++;
-        while (i < lines.length && !lines[i].trim().startsWith("```")) {
-          codeLines.push(lines[i]);
-          i++;
-        }
-        i++; // skip closing ```
+      // Heading
+      const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
         blocks.push(
           React.createElement(
-            "pre",
-            { key: `${keyPrefix}-${key++}`, className: "bg-black/30 dark:bg-black/40 rounded-lg p-3 my-2 overflow-x-auto text-[13px] font-mono" },
-            React.createElement("code", { className: lang ? `language-${lang}` : undefined }, codeLines.join("\n"))
+            `h${level}`,
+            { key: `${keyPrefix}-${key++}`, className: HEADING_CLASS[level] },
+            renderInline(headingMatch[2])
+          )
+        );
+        i++;
+        continue;
+      }
+
+      // Blockquote: a run of lines starting with ">"
+      if (trimmed.startsWith(">")) {
+        const quoteLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+          i++;
+        }
+        blocks.push(
+          React.createElement(
+            "blockquote",
+            { key: `${keyPrefix}-${key++}`, className: "border-l-4 border-[var(--border)] pl-3 my-2 text-[var(--text-secondary)] italic" },
+            renderInline(quoteLines.join(" "))
           )
         );
         continue;
       }
 
       // Table: a run of lines starting with "|"
-      if (line.trim().startsWith("|")) {
+      if (trimmed.startsWith("|")) {
         const tableLines = [];
         while (i < lines.length && lines[i].trim().startsWith("|")) {
           tableLines.push(lines[i].trim());
@@ -56,7 +82,7 @@ window.Sentinel.markdown = {
       }
 
       // Bullet list
-      if (/^[-*]\s+/.test(line.trim())) {
+      if (/^[-*]\s+/.test(trimmed)) {
         const items = [];
         while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
           items.push(lines[i].trim().replace(/^[-*]\s+/, ""));
@@ -73,7 +99,7 @@ window.Sentinel.markdown = {
       }
 
       // Numbered list
-      if (/^\d+\.\s+/.test(line.trim())) {
+      if (/^\d+\.\s+/.test(trimmed)) {
         const items = [];
         while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
           items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
@@ -89,9 +115,17 @@ window.Sentinel.markdown = {
         continue;
       }
 
-      // Paragraph: consume until the next blank line
+      // Paragraph: consume until the next block-starting line
       const paraLines = [];
-      while (i < lines.length && lines[i].trim() !== "" && !lines[i].trim().startsWith("```") && !lines[i].trim().startsWith("|")) {
+      while (
+        i < lines.length &&
+        lines[i].trim() !== "" &&
+        !/^#{1,6}\s+/.test(lines[i].trim()) &&
+        !lines[i].trim().startsWith(">") &&
+        !lines[i].trim().startsWith("|") &&
+        !/^[-*]\s+/.test(lines[i].trim()) &&
+        !/^\d+\.\s+/.test(lines[i].trim())
+      ) {
         paraLines.push(lines[i]);
         i++;
       }
@@ -104,11 +138,14 @@ window.Sentinel.markdown = {
   },
 };
 
-// renderInline handles **bold** and `code` spans within a single line,
-// returning an array of strings/elements safe to pass as React children.
+// renderInline handles **bold**, *italic*, `code`, \(inline math\), and bare
+// URL autolinking within a single line, returning an array of
+// strings/elements safe to pass as React children. Bold/underline-bold are
+// listed before single */_ italic in the alternation so "**x**" matches as
+// bold rather than two adjacent empty italics.
 function renderInline(text) {
   const nodes = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  const pattern = /(\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\\\([^\n]+?\\\)|\*[^*\n]+\*|_[^_\n]+_|https?:\/\/[^\s<>"')\]]+)/g;
   let lastIndex = 0;
   let match;
   let key = 0;
@@ -117,11 +154,27 @@ function renderInline(text) {
       nodes.push(text.slice(lastIndex, match.index));
     }
     const token = match[0];
-    if (token.startsWith("**")) {
+    if (token.startsWith("**") || token.startsWith("__")) {
       nodes.push(React.createElement("strong", { key: `b${key++}` }, token.slice(2, -2)));
+    } else if (token.startsWith("`")) {
+      nodes.push(
+        React.createElement(
+          "code",
+          { key: `c${key++}`, className: "bg-black/20 dark:bg-white/10 rounded px-1 py-0.5 text-[13px] font-mono" },
+          token.slice(1, -1)
+        )
+      );
+    } else if (token.startsWith("\\(")) {
+      nodes.push(window.Sentinel.renderInlineMath(token.slice(2, -2), `m${key++}`));
+    } else if (token.startsWith("*") || token.startsWith("_")) {
+      nodes.push(React.createElement("em", { key: `i${key++}` }, token.slice(1, -1)));
     } else {
       nodes.push(
-        React.createElement("code", { key: `c${key++}`, className: "bg-black/20 dark:bg-white/10 rounded px-1 py-0.5 text-[13px] font-mono" }, token.slice(1, -1))
+        React.createElement(
+          "a",
+          { key: `u${key++}`, href: token, target: "_blank", rel: "noopener noreferrer", className: "text-blue-400 hover:underline break-all" },
+          token
+        )
       );
     }
     lastIndex = pattern.lastIndex;
@@ -132,6 +185,9 @@ function renderInline(text) {
   return nodes;
 }
 
+// renderTable hands markdown pipe-tables to the same TableRenderer used for
+// structured_data.type === "table" sections (components/renderers/
+// TableRenderer.jsx), so pipe-tables get sort/filter/badges/CSV export too.
 function renderTable(lines, keyPrefix) {
   const rows = lines
     .filter((line) => !/^\|[\s:|-]+\|$/.test(line)) // drop the "|---|---|" separator row
@@ -143,34 +199,12 @@ function renderTable(lines, keyPrefix) {
     );
   if (rows.length === 0) return null;
   const [header, ...body] = rows;
-  return React.createElement(
-    "div",
-    { key: keyPrefix, className: "my-2 overflow-x-auto" },
-    React.createElement(
-      "table",
-      { className: "min-w-full text-[13px] border-collapse" },
-      React.createElement(
-        "thead",
-        null,
-        React.createElement(
-          "tr",
-          null,
-          header.map((cell, idx) =>
-            React.createElement("th", { key: idx, className: "text-left font-medium border-b border-current/20 px-2 py-1" }, renderInline(cell))
-          )
-        )
-      ),
-      React.createElement(
-        "tbody",
-        null,
-        body.map((row, rIdx) =>
-          React.createElement(
-            "tr",
-            { key: rIdx },
-            row.map((cell, cIdx) => React.createElement("td", { key: cIdx, className: "px-2 py-1 border-b border-current/10" }, renderInline(cell)))
-          )
-        )
-      )
-    )
-  );
+  const rowObjects = body.map((row) => {
+    const obj = {};
+    header.forEach((col, idx) => {
+      obj[col] = row[idx];
+    });
+    return obj;
+  });
+  return React.createElement(window.Sentinel.TableRenderer, { key: keyPrefix, columns: header, rows: rowObjects });
 }

@@ -3,6 +3,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -45,6 +46,11 @@ type App struct {
 	Logger    *zap.Logger
 	Config    config.Config
 	NATSConn  *nats.Conn
+	// MLDetector is the PII Layer 2 detector (nil unless
+	// cfg.PII.GLiNEREndpoint is set) — held here only so Close can release
+	// its gRPC connection, the same "check if this thing knows how to close
+	// itself" pattern already used for Storage below.
+	MLDetector pii.MLDetector
 
 	stopBackground context.CancelFunc
 }
@@ -122,7 +128,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	mcpRegistry := mcp.NewRegistry()
 
 	promptBuilder := dataplane.NewDefaultPromptBuilder(masker)
-	planner := dataplane.NewLLMPlanner(providerCache, localProviderName, toolNames(toolRegistry.List())).WithMCP(mcpRegistry, policyEngine)
+	planner := dataplane.NewLLMPlanner(providerCache, localProviderName, toolRegistry.List()).WithMCP(mcpRegistry, policyEngine)
 	permissions := dataplane.NewPolicyPermissionEngine(policyEngine)
 	executor := dataplane.NewRegistryExecutor(toolRegistry).WithMCP(mcpRegistry)
 	// SentinelMCPServer wraps the executor so every grounded/hybrid tool
@@ -135,8 +141,26 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	// entityExtractor's LLM layer (contextual entities like customer names)
 	// has no model wired in yet, same known limitation as queryClassifier
 	// above — Layer 1 (pattern matching: account numbers, SSNs, cards,
-	// IBANs, PANs, IFSCs, phone numbers, emails) is always active.
-	entityExtractor := tokenizer.NewExtractor(nil, logger).UsePIIEngine(piiEngine)
+	// IBANs, PANs, IFSCs, phone numbers, emails) is always active. Its ML
+	// layer (contextual entities driven by RuleML PIIPolicy rules, e.g.
+	// person/address) is wired to a GLiNER service when configured; empty
+	// cfg.PII.GLiNEREndpoint leaves it nil, the same "optional enhancement"
+	// contract as the LLM layer.
+	var mlDetector pii.MLDetector
+	if cfg.PII.GLiNEREndpoint != "" {
+		client, err := pii.NewGLiNERClient(cfg.PII.GLiNEREndpoint, time.Duration(cfg.PII.GLiNERTimeoutMillis)*time.Millisecond)
+		if err != nil {
+			return nil, fmt.Errorf("gliner client: %w", err)
+		}
+		mlDetector = client
+	}
+	entityExtractor := tokenizer.NewExtractor(nil, logger).UsePIIEngine(piiEngine).UseMLDetector(mlDetector)
+	// Same Extractor instance as the input-side WithTokenizer call below, so
+	// a value tokenized in the query and one tokenized in the response it
+	// produced share one request vault and collapse to the same token when
+	// they're the same real value -- see DefaultResponseBuilder's doc
+	// comment in internal/dataplane/service.go.
+	responseBuilder.WithTokenizer(entityExtractor)
 	dataService := dataplane.NewService(promptBuilder, planner, permissions, tokenizingExecutor, responseBuilder).
 		WithClassifier(queryClassifier).
 		WithTokenizer(entityExtractor)
@@ -163,7 +187,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	}
 	auditBus := audit.NewBus(sinks...)
 
-	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir}, admissionChain, dataService, auditBus, typedStore, jwtManager, logger)
+	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir}, admissionChain, dataService, auditBus, typedStore, jwtManager, mcpRegistry, logger)
 
 	manager := controllers.NewManager(controllers.ManagerOptions{
 		Store:           typedStore,
@@ -198,6 +222,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 		Logger:         logger,
 		Config:         cfg,
 		NATSConn:       natsConn,
+		MLDetector:     mlDetector,
 		stopBackground: stopBackground,
 	}, nil
 }
@@ -250,6 +275,9 @@ func (a *App) Close(ctx context.Context) error {
 	}
 	if a.NATSConn != nil {
 		a.NATSConn.Close()
+	}
+	if closer, ok := a.MLDetector.(interface{ Close() error }); ok {
+		_ = closer.Close()
 	}
 	if closer, ok := a.Storage.(interface{ Close() error }); ok {
 		_ = closer.Close()

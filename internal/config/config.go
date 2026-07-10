@@ -12,6 +12,7 @@ type Config struct {
 	RBAC      RBACConfig
 	RateLimit RateLimitConfig
 	TLS       TLSConfig
+	PII       PIIConfig
 }
 
 type ServerConfig struct {
@@ -69,4 +70,15 @@ type TLSConfig struct {
 	Enabled bool
 	CertRef string
 	KeyRef  string
+}
+
+type PIIConfig struct {
+	// GLiNEREndpoint is the gRPC target (host:port, no scheme) of the GLiNER
+	// NER microservice (see services/gliner/, urchade/gliner_large-v2.1)
+	// used for contextual entity detection (person, address, ...) that no
+	// regex can express. Empty disables this layer entirely — Layer 1
+	// (regex/Luhn) always runs regardless, and any RuleML PIIPolicy rule
+	// simply never fires.
+	GLiNEREndpoint      string
+	GLiNERTimeoutMillis int
 }

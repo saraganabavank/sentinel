@@ -1,0 +1,38 @@
+// PIIDetector is the contract between internal/pii.GLiNERClient (Go) and the
+// GLiNER sidecar in services/gliner/ (Python) — Sentinel's PII Layer 2:
+// contextual entities (a person's name, a free-text address) that no regex
+// can express. Layer 1 (regex + Luhn) never depends on this service.
+syntax = "proto3";
+
+package sentinel.pii.v1;
+
+option go_package = "github.com/example/sentinel/pkg/proto/pii/v1;piiv1";
+
+service PIIDetector {
+  // Detect asks for every occurrence of the given labels in text. An
+  // unreachable/erroring service is expected to be treated as a best-effort
+  // failure by the caller (Layer 2 fails open) — Detect itself just returns
+  // a normal gRPC error in that case, same as any other RPC.
+  rpc Detect(DetectRequest) returns (DetectResponse);
+}
+
+message DetectRequest {
+  string text = 1;
+  // labels are the entity types to look for (e.g. "person", "address"),
+  // sourced from every RuleML PIIPolicy rule currently active.
+  repeated string labels = 2;
+}
+
+message Entity {
+  string text = 1;
+  string label = 2;
+  double score = 3;
+  // start/end are UTF-8 byte offsets into the submitted text, matching Go's
+  // string-slicing convention (text[start:end]).
+  int32 start = 4;
+  int32 end = 5;
+}
+
+message DetectResponse {
+  repeated Entity entities = 1;
+}

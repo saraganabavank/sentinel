@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,13 +16,17 @@ import (
 
 func NewCmdGet(f *Factory) *cobra.Command {
 	var watch bool
+	var output string
 	cmd := &cobra.Command{
 		Use:   "get TYPE [NAME]",
 		Short: "Display one or many Sentinel resources",
 		Long: "get TYPE lists every resource of that type; get TYPE NAME shows just one.\n" +
 			"TYPE is one of: providers, datasources, tools, policies, secrets (singular forms also work).\n" +
 			"--watch/-w prints the current list, then keeps streaming further changes\n" +
-			"(put/delete) until interrupted — the same convention `kubectl get --watch` uses.",
+			"(put/delete) until interrupted — the same convention `kubectl get --watch` uses.\n" +
+			"-o/--output yaml|json prints the full resource manifest instead of a table —\n" +
+			"the same convention `kubectl get TYPE NAME -o yaml` uses: a single NAME prints\n" +
+			"as itself, a bare TYPE list is wrapped in a \"List\" envelope (apiVersion/kind/items).",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := f.RequireToken(); err != nil {
@@ -31,13 +36,17 @@ func NewCmdGet(f *Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			printer, err := resolvePrinter(output)
+			if err != nil {
+				return err
+			}
 			client := f.Client()
 			single := len(args) == 2
 			if watch {
 				if single {
 					return fmt.Errorf("--watch doesn't support a single NAME yet; run `sentinelctl get %s --watch` and filter client-side", plural)
 				}
-				return runWatch(cmd, client, plural)
+				return runWatch(cmd, client, plural, printer)
 			}
 			var payload []byte
 			if single {
@@ -53,22 +62,48 @@ func NewCmdGet(f *Factory) *cobra.Command {
 				}
 				payload = resp.Payload
 			}
+			if printer != nil {
+				return printer(payload, single)
+			}
 			return printResourceTable(plural, payload, single)
 		},
 	}
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "watch for changes after listing")
+	cmd.Flags().StringVarP(&output, "output", "o", "", "output format: yaml|json (default: table)")
 	return cmd
+}
+
+// resolvePrinter maps -o's value to a manifest printer, or nil for the
+// default table view — mirrors kubectl's `-o` flag: unset/"" means the
+// normal columnar output, anything else must be a format it recognizes.
+func resolvePrinter(output string) (func(payload []byte, single bool) error, error) {
+	switch strings.ToLower(strings.TrimSpace(output)) {
+	case "":
+		return nil, nil
+	case "yaml", "yml":
+		return printResourceYAML, nil
+	case "json":
+		return printResourceJSON, nil
+	default:
+		return nil, fmt.Errorf("unsupported output format %q (expected yaml or json)", output)
+	}
 }
 
 // runWatch prints the current list, then streams further put/delete events
 // as they arrive, one line each, until the connection ends (server restart,
-// or the user interrupts with Ctrl-C).
-func runWatch(cmd *cobra.Command, client *sdk.HTTPClient, plural string) error {
+// or the user interrupts with Ctrl-C). With a manifest printer (-o
+// yaml/json), each event prints the full resource instead of a table row —
+// the same thing `kubectl get TYPE -w -o yaml` does.
+func runWatch(cmd *cobra.Command, client *sdk.HTTPClient, plural string, printer func(payload []byte, single bool) error) error {
 	resp, err := client.List(cmd.Context(), plural)
 	if err != nil {
 		return err
 	}
-	if err := printResourceTable(plural, resp.Payload, false); err != nil {
+	if printer != nil {
+		if err := printer(resp.Payload, false); err != nil {
+			return err
+		}
+	} else if err := printResourceTable(plural, resp.Payload, false); err != nil {
 		return err
 	}
 	events, err := client.Watch(cmd.Context(), plural)
@@ -76,7 +111,7 @@ func runWatch(cmd *cobra.Command, client *sdk.HTTPClient, plural string) error {
 		return fmt.Errorf("watch failed: %w", err)
 	}
 	for event := range events {
-		if err := printWatchEvent(plural, event); err != nil {
+		if err := printWatchEvent(plural, event, printer); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
 	}
@@ -85,41 +120,47 @@ func runWatch(cmd *cobra.Command, client *sdk.HTTPClient, plural string) error {
 
 // printWatchEvent prints one line per event: EVENT, NAME, and whatever
 // summary columns printResourceTable shows for that kind — Object is nil
-// for a delete, so there's nothing beyond EVENT/NAME to print then.
-func printWatchEvent(plural string, event sdk.WatchEvent) error {
+// for a delete, so there's nothing beyond EVENT/NAME to print then. With a
+// manifest printer set, it prints the full resource (still nothing beyond
+// EVENT/NAME for a delete, since there's no object left to show).
+func printWatchEvent(plural string, event sdk.WatchEvent, printer func(payload []byte, single bool) error) error {
 	eventType := event.Type
 	if len(event.Object) == 0 {
 		fmt.Printf("%-8s %-30s\n", eventType, event.Name)
 		return nil
 	}
+	if printer != nil {
+		fmt.Printf("# %s %s\n", eventType, event.Name)
+		return printer(event.Object, true)
+	}
 	switch plural {
 	case "providers":
 		var p resource.LLMProvider
-		if err := json.Unmarshal(event.Object,&p); err != nil {
+		if err := json.Unmarshal(event.Object, &p); err != nil {
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-12s %-16s %s\n", eventType, p.Metadata.Name, p.Spec.Provider, p.Spec.Model, p.Status.Phase)
 	case "datasources":
 		var d resource.DataSource
-		if err := json.Unmarshal(event.Object,&d); err != nil {
+		if err := json.Unmarshal(event.Object, &d); err != nil {
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-12s %s\n", eventType, d.Metadata.Name, d.Spec.Type, d.Status.Phase)
 	case "tools":
 		var t resource.Tool
-		if err := json.Unmarshal(event.Object,&t); err != nil {
+		if err := json.Unmarshal(event.Object, &t); err != nil {
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-16s %s\n", eventType, t.Metadata.Name, t.Spec.Datasource, t.Status.Phase)
 	case "policies":
 		var p resource.Policy
-		if err := json.Unmarshal(event.Object,&p); err != nil {
+		if err := json.Unmarshal(event.Object, &p); err != nil {
 			return err
 		}
 		fmt.Printf("%-8s %-30s %s\n", eventType, p.Metadata.Name, p.Spec.Role)
 	case "secrets":
 		var s apiserver.RedactedSecret
-		if err := json.Unmarshal(event.Object,&s); err != nil {
+		if err := json.Unmarshal(event.Object, &s); err != nil {
 			return err
 		}
 		fmt.Printf("%-8s %-30s %s\n", eventType, s.Name, s.AuthType)

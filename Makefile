@@ -2,7 +2,8 @@ MODULE  := github.com/example/sentinel
 BIN_DIR := bin
 
 .PHONY: build build-server build-ctl run-server test test-race vet fmt clean \
-	demo demo-build demo-up demo-apply demo-status demo-logs demo-down demo-ui demo-ui-token
+	demo demo-build demo-up demo-apply demo-status demo-logs demo-down demo-ui demo-ui-token \
+	demo-trace-pii demo-trace-mcp demo-trace-llm
 
 build: build-server build-ctl
 
@@ -46,7 +47,15 @@ demo: demo-up
 	@echo "  $(BIN_DIR)/sentinelctl ask \"why did my payment fail for account 1234567890?\""
 	@echo "  $(BIN_DIR)/sentinelctl config get-contexts"
 	@echo "  $(BIN_DIR)/sentinelctl audit --tail 10"
+	@if [ -n "$$GEMINI_API_KEY" ]; then \
+		echo "  $(BIN_DIR)/sentinelctl use-provider demo-gemini   # real Gemini, via its OpenAI-compatible endpoint"; \
+	else \
+		echo "  (export GEMINI_API_KEY and re-run to also get a real demo-gemini provider)"; \
+	fi
 	@echo "Watch it happen live:  make demo-logs"
+	@echo "See PII masking:       make demo-trace-pii"
+	@echo "See MCP tokenize/detok:make demo-trace-mcp"
+	@echo "See LLM request/reply: make demo-trace-llm"
 	@echo "Tear it down:          make demo-down"
 
 demo-build:
@@ -87,3 +96,18 @@ demo-ui-token:
 	@TOKEN=$$($(BIN_DIR)/sentinelctl config view | awk '/token:/{print $$2; exit}'); \
 	echo "$$TOKEN"; \
 	if command -v pbcopy >/dev/null 2>&1; then echo -n "$$TOKEN" | pbcopy; fi
+
+# demo-trace-{pii,mcp,llm}: run the full demo environment with
+# SENTINEL_TRACE=1, fire one sample `sentinelctl ask` against the real
+# testdata/ fixtures, and print just one pipeline stage's before/after
+# payload -- see hack/demo/trace.sh and internal/tracelog for what each
+# stage actually traces. Each one builds, starts, applies, asks, prints, and
+# tears the environment back down; nothing is left running afterward.
+demo-trace-pii:
+	@./hack/demo/trace.sh pii
+
+demo-trace-mcp:
+	@./hack/demo/trace.sh mcp
+
+demo-trace-llm:
+	@./hack/demo/trace.sh llm

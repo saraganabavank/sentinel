@@ -20,7 +20,19 @@ cmd_build() {
 	CGO_ENABLED=0 go build -o "$BIN_DIR/sentinel-server" "$ROOT/cmd/sentinel-server"
 	CGO_ENABLED=0 go build -o "$BIN_DIR/sentinelctl" "$ROOT/cmd/sentinelctl"
 	CGO_ENABLED=0 go build -o "$BIN_DIR/fake_llm" "$ROOT/hack/demo/fakellm"
-	CGO_ENABLED=0 go build -o "$BIN_DIR/fake_mcp" "$ROOT/hack/demo/fakemcp"
+	# hack/demo/fakemcp is its own Go module (see its go.mod) so it can
+	# depend on the official MCP SDK without pulling that dependency tree
+	# into the main module -- go.work at the repo root is what lets this
+	# build command resolve it regardless of CWD. NOTE: this binary is now
+	# a real MCP-spec server (stdio/Streamable HTTP via the official SDK,
+	# with the initialize handshake and, for HTTP, SSE-framed responses).
+	# cmd_up below launches it correctly (MCP_TRANSPORT=http, matching
+	# env vars) so it actually binds $MCP_ADDR, but internal/mcp's own
+	# HTTPClient still can't complete the real MCP handshake or parse
+	# SSE-framed responses -- so Sentinel itself still can't talk to it
+	# as a live DataSource. That's a separate, larger piece of work
+	# (updating internal/mcp's client), left out of scope here.
+	CGO_ENABLED=0 go build -o "$BIN_DIR/fake_mcp" "$ROOT/hack/demo/fakemcp/cmd/server"
 	echo "built sentinel-server, sentinelctl, fake_llm, fake_mcp into $BIN_DIR"
 }
 
@@ -34,7 +46,12 @@ cmd_up() {
 
 	"$BIN_DIR/fake_llm" "$LLM_ADDR" >"$DEMO_DIR/llm.log" 2>&1 &
 	echo $! >>"$PID_FILE"
-	"$BIN_DIR/fake_mcp" "$MCP_ADDR" >"$DEMO_DIR/mcp.log" 2>&1 &
+	# fake_mcp (hack/demo/fakemcp) reads its config from the environment,
+	# not argv -- see internal/config/config.go. MCP_TRANSPORT=http makes
+	# it bind $MCP_ADDR via the Streamable HTTP transport instead of the
+	# stdio default (which would exit as soon as it saw EOF on stdin here).
+	MCP_TRANSPORT=http PORT="$MCP_ADDR" DATA_DIRECTORY="$ROOT/testdata" \
+		"$BIN_DIR/fake_mcp" >"$DEMO_DIR/mcp.log" 2>&1 &
 	echo $! >>"$PID_FILE"
 	sleep 1
 
@@ -61,6 +78,20 @@ cmd_up() {
 }
 
 cmd_apply() {
+	mkdir -p "$DEMO_DIR"
+	# demo-gemini's secret is rendered here (never checked in with a real key):
+	# GEMINI_API_KEY substituted into the template and applied first, so
+	# 2b-provider-gemini.yaml's secretRef already resolves by the time it's
+	# applied in the loop below. Without the env var, demo-gemini is left
+	# applied-but-unauthenticated -- harmless, same as any other unreachable
+	# provider.
+	if [ -n "${GEMINI_API_KEY:-}" ]; then
+		echo "== applying demo-gemini-secret (from \$GEMINI_API_KEY) =="
+		sed "s#\${GEMINI_API_KEY}#${GEMINI_API_KEY}#" "$ROOT/hack/demo/resources/gemini-secret.yaml.tmpl" >"$DEMO_DIR/gemini-secret.yaml"
+		"$BIN_DIR/sentinelctl" apply -f "$DEMO_DIR/gemini-secret.yaml"
+	else
+		echo "== \$GEMINI_API_KEY not set -- skipping demo-gemini-secret (demo-gemini provider will stay unauthenticated) =="
+	fi
 	for f in "$ROOT"/hack/demo/resources/*.yaml; do
 		echo "== applying $(basename "$f") =="
 		"$BIN_DIR/sentinelctl" apply -f "$f"

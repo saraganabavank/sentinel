@@ -21,6 +21,9 @@ import (
 	"github.com/example/sentinel/internal/audit"
 	"github.com/example/sentinel/internal/auth"
 	"github.com/example/sentinel/internal/dataplane"
+	"github.com/example/sentinel/internal/masking"
+	"github.com/example/sentinel/internal/mcp"
+	"github.com/example/sentinel/internal/resource"
 	"github.com/example/sentinel/internal/storage"
 )
 
@@ -47,6 +50,7 @@ type HTTPServer struct {
 	audit           audit.Publisher
 	store           *storage.TypedStore
 	validator       auth.Validator
+	mcpRegistry     mcp.MCPRegistry
 	resources       []resourceEndpoint
 	resourcesByKind map[string]resourceEndpoint
 	logger          *zap.Logger
@@ -54,7 +58,7 @@ type HTTPServer struct {
 	server          *http.Server
 }
 
-func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.Service, auditPublisher audit.Publisher, store *storage.TypedStore, validator auth.Validator, logger *zap.Logger) *HTTPServer {
+func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.Service, auditPublisher audit.Publisher, store *storage.TypedStore, validator auth.Validator, mcpRegistry mcp.MCPRegistry, logger *zap.Logger) *HTTPServer {
 	mux := http.NewServeMux()
 	resources := newResourceEndpoints(store)
 	byKind := make(map[string]resourceEndpoint, len(resources)+1)
@@ -70,6 +74,7 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 		audit:           auditPublisher,
 		store:           store,
 		validator:       validator,
+		mcpRegistry:     mcpRegistry,
 		resources:       resources,
 		resourcesByKind: byKind,
 		logger:          logger,
@@ -88,6 +93,10 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 	// there's no way this ever accidentally starts returning Data/Token/
 	// ClientKey/Password.
 	mux.HandleFunc("GET /v1/secrets", s.handleListSecretsRedacted)
+	// Live MCP tool discovery across every currently-connected DataSource —
+	// see handleListMCPTools for why this isn't just the generic resource
+	// list route.
+	mux.HandleFunc("GET /v1/mcp/tools", s.handleListMCPTools)
 	for _, endpoint := range resources {
 		mux.HandleFunc("GET /v1/"+endpoint.plural, s.handleResourceList(endpoint))
 		mux.HandleFunc("GET /v1/"+endpoint.plural+"/{name}", s.handleResourceGet(endpoint))
@@ -245,12 +254,14 @@ func (s *HTTPServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := AskResponse{
-		Answer:    result.Answer,
-		Tool:      result.Tool,
-		Masked:    result.Masked,
-		AuditID:   auditEvent.ID,
-		LatencyMS: time.Since(start).Milliseconds(),
-		Metadata:  result.Metadata,
+		Answer:         result.Answer,
+		Tool:           result.Tool,
+		Masked:         result.Masked,
+		AuditID:        auditEvent.ID,
+		LatencyMS:      time.Since(start).Milliseconds(),
+		Metadata:       result.Metadata,
+		RenderHint:     result.RenderHint,
+		StructuredData: result.StructuredData,
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -367,6 +378,111 @@ func (s *HTTPServer) handleListSecretsRedacted(w http.ResponseWriter, r *http.Re
 		})
 	}
 	writeJSON(w, http.StatusOK, redacted)
+}
+
+// mcpToolDTO is the wire shape for handleListMCPTools -- mcp.MCPTool/
+// mcp.MCPParameter carry no json tags (their only prior consumer,
+// GetToolsForRole, feeds an LLM prompt as text, never JSON), so this gives
+// the response the same camelCase convention as every other endpoint
+// without changing those internal types.
+type mcpToolDTO struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Parameters  []mcpParameterDTO `json:"parameters,omitempty"`
+	DataSource  string            `json:"dataSource"`
+}
+
+type mcpParameterDTO struct {
+	Name        string   `json:"name"`
+	Type        string   `json:"type"`
+	Description string   `json:"description,omitempty"`
+	Required    bool     `json:"required,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+}
+
+// handleListMCPTools lists every tool exposed by DataSources that are
+// currently active (Status.Phase == resource.PhaseReady) -- unlike
+// mcp.MCPRegistry.GetToolsForRole, which is scoped to one role's policy to
+// build the LLM's tool-choice prompt, this is the caller-facing "what tools
+// does Sentinel currently have access to" listing (e.g. for the UI or an
+// operator), across every connected datasource regardless of policy.
+//
+// Each datasource's tools are fetched with a live tools/list call against
+// its already-connected mcp.MCPClient (the one DatasourceController built
+// for it via buildMCPClient), so this goes out over whichever transport
+// (http/stdio/sse) that datasource is configured with -- exactly like a
+// real tool call would, not a stale cache. There are no call arguments
+// here to detokenize (tools/list takes none — argument detokenization only
+// applies to an actual tools/call, see SentinelMCPServer.Execute in
+// gateway.go), but tool Description/parameter text comes from an external
+// MCP server Sentinel doesn't control, so the assembled list still goes
+// through masking.MaskJSON -- the same free-text PII sweep every other
+// response leaving Sentinel gets -- before it's written out.
+func (s *HTTPServer) handleListMCPTools(w http.ResponseWriter, r *http.Request) {
+	identity, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	role := ""
+	if len(identity.Roles) > 0 {
+		role = identity.Roles[0]
+	}
+
+	datasources, err := s.store.ListDataSources(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "list failed", err)
+		return
+	}
+
+	toolEntries := make([]mcpToolDTO, 0)
+	for _, ds := range datasources {
+		if ds.Status.Phase != resource.PhaseReady {
+			continue // not active -- e.g. Degraded/AuthenticationFailed/Pending
+		}
+		entry, ok := s.mcpRegistry.Get(ds.Metadata.Name)
+		if !ok || entry.Client == nil {
+			continue
+		}
+		discovered, err := entry.Client.Discover(r.Context())
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("mcp tools/list failed", zap.String("datasource", ds.Metadata.Name), zap.Error(err))
+			}
+			continue // one datasource's transport erroring shouldn't fail the whole listing
+		}
+		for _, tool := range discovered {
+			params := make([]mcpParameterDTO, 0, len(tool.Parameters))
+			for _, p := range tool.Parameters {
+				params = append(params, mcpParameterDTO{
+					Name:        p.Name,
+					Type:        p.Type,
+					Description: p.Description,
+					Required:    p.Required,
+					Enum:        p.Enum,
+				})
+			}
+			toolEntries = append(toolEntries, mcpToolDTO{
+				Name:        tool.Name,
+				Description: tool.Description,
+				Parameters:  params,
+				DataSource:  ds.Metadata.Name,
+			})
+		}
+	}
+
+	raw, err := json.Marshal(toolEntries)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "encode failed", err)
+		return
+	}
+	masked, _, err := masking.MaskJSON(role, raw)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "mask failed", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(masked)
 }
 
 func (s *HTTPServer) handleApply(w http.ResponseWriter, r *http.Request) {

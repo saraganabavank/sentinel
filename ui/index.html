@@ -27,6 +27,16 @@
 <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
 <script src="https://cdn.tailwindcss.com"></script>
 
+<!-- Message renderer dependencies: syntax highlighting, charts, and math.
+     Same "CDN global, no npm" approach as the libraries above -- each
+     exposes a single window global (hljs / Chart / katex) that the
+     renderer components in components/renderers/ read directly. -->
+<script src="https://unpkg.com/@highlightjs/cdn-assets@11.9.0/highlight.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/@highlightjs/cdn-assets@11.9.0/styles/github-dark.min.css" />
+<script src="https://unpkg.com/chart.js@4.4.4/dist/chart.umd.js"></script>
+<script src="https://unpkg.com/katex@0.16.9/dist/katex.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/katex@0.16.9/dist/katex.min.css" />
+
 <style>
   :root,
   html[data-theme="dark"] {
@@ -90,6 +100,7 @@
     const files = [
       "utils/jwt.js",
       "utils/time.js",
+      "utils/parseMessage.js",
       "utils/markdown.js",
       "hooks/useAuth.js",
       "hooks/useSentinelAPI.js",
@@ -97,6 +108,14 @@
       "hooks/useConversations.js",
       "components/ProviderBadge.jsx",
       "components/LoginScreen.jsx",
+      "components/renderers/TableRenderer.jsx",
+      "components/renderers/MathBlock.jsx",
+      "components/renderers/CodeBlock.jsx",
+      "components/renderers/ChartBlock.jsx",
+      "components/renderers/CardBlock.jsx",
+      "components/renderers/JsonBlock.jsx",
+      "components/renderers/MarkdownBlock.jsx",
+      "components/renderers/Renderer.jsx",
       "components/Message.jsx",
       "components/InputBar.jsx",
       "components/ChatArea.jsx",

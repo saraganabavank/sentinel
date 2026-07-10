@@ -1,0 +1,28 @@
+# A "Layer 2" PII profile: contextual entities that have no fixed shape a
+# regex could express (a person's name, a free-text address), detected via
+# urchade/gliner_large-v2.1 running behind services/gliner/ instead of a
+# compiled pattern. Requires sentinel-server to be started with
+# --pii.gliner-endpoint pointed at that service — without it, these rules
+# are compiled and reconciled to Ready like any other, but simply never
+# fire (internal/tokenizer's ML layer is nil-safe, same as its LLM layer).
+#
+# Apply alongside (not instead of) examples/pii-policy-finance.yaml /
+# pii-policy-healthcare.yaml — every Ready PIIPolicy's rules are merged into
+# one active set.
+apiVersion: sentinel.io/v1
+kind: PIIPolicy
+metadata:
+  name: ml-contextual
+spec:
+  domain: general
+  rules:
+    - name: CUST_NAME
+      type: ml
+      label: person
+      minScore: 0.7
+      action: REDACT
+    - name: ADDRESS
+      type: ml
+      label: address
+      minScore: 0.6
+      action: REDACT

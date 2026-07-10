@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/example/sentinel/internal/tracelog"
 	"github.com/example/sentinel/internal/vault"
 )
 
@@ -58,6 +59,7 @@ func (g *SentinelMCPServer) Execute(ctx context.Context, req ExecuteRequest) ([]
 	if err != nil {
 		return nil, fmt.Errorf("sentinel mcp server: %w", err)
 	}
+	tracelog.Emit("MCP", fmt.Sprintf("tool=%s datasource=%s", req.Tool, req.DataSource), req.Params, realParams)
 	execReq := req
 	execReq.Params = realParams
 

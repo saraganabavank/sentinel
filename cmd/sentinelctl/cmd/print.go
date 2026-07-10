@@ -30,6 +30,61 @@ func normalizeResourceType(raw string) (string, error) {
 	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|tools|policies|secrets|piipolicies)", raw)
 }
 
+// printResourceYAML and printResourceJSON back `get -o yaml`/`-o json`.
+// They work off the raw JSON payload generically (no per-Kind switch, so
+// every resource type — including future ones — gets this for free, the
+// same way kubectl's -o yaml doesn't need a printer registered per Kind):
+// a single resource prints as itself, a list is wrapped in a "List"
+// envelope, matching `kubectl get TYPE -o yaml` with no NAME given.
+func printResourceYAML(payload []byte, single bool) error {
+	obj, err := decodeGenericManifest(payload, single)
+	if err != nil {
+		return err
+	}
+	out, err := yaml.Marshal(obj)
+	if err != nil {
+		return fmt.Errorf("encode yaml: %w", err)
+	}
+	fmt.Print(string(out))
+	return nil
+}
+
+func printResourceJSON(payload []byte, single bool) error {
+	obj, err := decodeGenericManifest(payload, single)
+	if err != nil {
+		return err
+	}
+	out, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode json: %w", err)
+	}
+	fmt.Println(string(out))
+	return nil
+}
+
+// decodeGenericManifest decodes into map[string]any / []map[string]any
+// rather than a typed resource.* struct: every resource already carries
+// its own apiVersion/kind/metadata/spec/status in the JSON payload the
+// server sends, so there's nothing type-specific left to add here.
+func decodeGenericManifest(payload []byte, single bool) (any, error) {
+	if single {
+		var obj map[string]any
+		if err := json.Unmarshal(payload, &obj); err != nil {
+			return nil, err
+		}
+		return obj, nil
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(payload, &items); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "List",
+		"items":      items,
+	}, nil
+}
+
 func decodeList[T any](payload []byte, single bool) ([]T, error) {
 	if single {
 		var item T

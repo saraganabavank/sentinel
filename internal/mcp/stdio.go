@@ -159,7 +159,12 @@ func (c *StdioClient) Call(ctx context.Context, req MCPCallRequest) (MCPCallResp
 	if err := c.doRPC(ctx, "tools/call", params, &result); err != nil {
 		return MCPCallResponse{IsError: true, Error: err.Error()}, err
 	}
-	return MCPCallResponse{Result: decodeCallResult(result)}, nil
+	resultBytes := decodeCallResult(result)
+	if result.IsError {
+		msg := string(resultBytes)
+		return MCPCallResponse{IsError: true, Error: msg}, fmt.Errorf("mcp tool %q returned an error: %s", req.ToolName, msg)
+	}
+	return MCPCallResponse{Result: resultBytes}, nil
 }
 
 // Ping checks process liveness directly (signal 0 is the standard POSIX

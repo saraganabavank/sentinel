@@ -115,3 +115,65 @@ func TestCompilePIIRulesRejectsUnknownType(t *testing.T) {
 		t.Fatal("expected an unknown rule type to be rejected")
 	}
 }
+
+func TestCompilePIIRulesAcceptsMLRuleWithDefaultMinScore(t *testing.T) {
+	rules, err := compilePIIRules([]resource.PIIRule{{Name: "CUST_NAME", Type: "ml", Label: "person", Action: "REDACT"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rules) != 1 || rules[0].Type != pii.RuleML || rules[0].Label != "person" {
+		t.Fatalf("unexpected compiled rule: %+v", rules)
+	}
+	if rules[0].MinScore != pii.DefaultMLMinScore {
+		t.Fatalf("expected the default MinScore to be applied, got %v", rules[0].MinScore)
+	}
+	if rules[0].Pattern != nil {
+		t.Fatal("expected an ml-type rule to have no compiled Pattern")
+	}
+}
+
+func TestCompilePIIRulesRejectsMLRuleWithNoLabel(t *testing.T) {
+	_, err := compilePIIRules([]resource.PIIRule{{Name: "CUST_NAME", Type: "ml", Action: "REDACT"}})
+	if err == nil {
+		t.Fatal("expected an ml-type rule with an empty label to be rejected")
+	}
+}
+
+func TestCompilePIIRulesRejectsMLRuleWithOutOfRangeMinScore(t *testing.T) {
+	_, err := compilePIIRules([]resource.PIIRule{{Name: "CUST_NAME", Type: "ml", Label: "person", MinScore: 1.5, Action: "REDACT"}})
+	if err == nil {
+		t.Fatal("expected a minScore above 1 to be rejected")
+	}
+}
+
+func TestPIIPolicyControllerFailsClosedOnMLRuleWithNoLabel(t *testing.T) {
+	store := storage.NewTypedStore(storage.NewMemoryClient())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := store.PutPIIPolicy(ctx, &resource.PIIPolicy{
+		Metadata: resource.ObjectMeta{Name: "broken-ml"},
+		Spec: resource.PIIPolicySpec{
+			Rules: []resource.PIIRule{
+				{Name: "CUST_NAME", Type: "ml", Action: "REDACT"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("put piipolicy: %v", err)
+	}
+
+	engine := pii.NewMemoryEngine()
+	controller := NewPIIPolicyController(store, engine, nil)
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+	go controller.Run(runCtx)
+
+	waitFor(t, func() bool {
+		stored, err := store.GetPIIPolicy(context.Background(), "broken-ml")
+		return err == nil && stored.Status.Phase == resource.PhaseDegraded
+	})
+	if rules := engine.Rules(); len(rules) != 0 {
+		t.Fatalf("expected zero rules from a Degraded policy, got %d", len(rules))
+	}
+}

@@ -25,3 +25,12 @@ spec:
       type: regex
       pattern: '(\+\d{1,3}[-\s]?\d{9,10})|(\(\d{3}\)[-\s]?\d{3}[-\s]?\d{4})|(\b\d{3}[-\s]\d{3}[-\s]\d{4}\b)'
       action: REDACT
+    # Not in examples/pii-policy-finance.yaml (kept minimal there) -- added
+    # here because testdata/users.json carries a real email per customer,
+    # and without this rule email addresses would flow through the MCP
+    # response completely unmasked (no built-in masking.go pattern covers
+    # them, unlike account numbers/SSNs).
+    - name: EMAIL
+      type: regex
+      pattern: '\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b'
+      action: REDACT

@@ -2,11 +2,9 @@ package dataplane
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/example/sentinel/internal/auth"
 	"github.com/example/sentinel/internal/cache"
@@ -16,7 +14,10 @@ import (
 	"github.com/example/sentinel/internal/mcp"
 	"github.com/example/sentinel/internal/policy"
 	"github.com/example/sentinel/internal/resource"
+	"github.com/example/sentinel/internal/response"
+	"github.com/example/sentinel/internal/tokenizer"
 	"github.com/example/sentinel/internal/tools"
+	"github.com/example/sentinel/internal/tracelog"
 	"github.com/example/sentinel/internal/vault"
 )
 
@@ -37,6 +38,22 @@ type QueryResponse struct {
 	Masked    bool
 	RawResult []byte
 	Metadata  map[string]any
+	// RenderHint/StructuredData let the UI render something richer than
+	// plain text (a table, a chart, metric cards) when the tool result
+	// supports it -- see internal/response.Visualizer, which built them
+	// from already-masked data. Both are the zero value for a knowledge
+	// query or any tool result the Visualizer doesn't recognize; existing
+	// callers that only read Answer/Masked/RawResult/Metadata are
+	// unaffected.
+	RenderHint     string
+	StructuredData *response.StructuredData
+	// TokenizedAnswer is the same tool result as Answer, but tokenized/
+	// masked by role — never serialized to the API response (see
+	// apiserver.AskResponse, which doesn't carry this field). It exists
+	// solely so handleHybrid can build a second LLM prompt without handing
+	// that call real data, without redoing DefaultResponseBuilder's
+	// tokenization work itself.
+	TokenizedAnswer string
 }
 
 type ResponseRequest struct {
@@ -293,20 +310,34 @@ func (s *Service) handleKnowledge(ctx context.Context, req QueryRequest) (*Query
 	}
 	maskedText, masked := masking.MaskText(req.Role, text)
 	return &QueryResponse{
-		Answer: maskedText,
-		Masked: masked,
+		Answer:     maskedText,
+		Masked:     masked,
+		RenderHint: response.RenderText,
 	}, nil
 }
 
 // handleHybrid runs the grounded path to fetch real data, then asks the LLM
-// a follow-up question combining that (already-masked) data with the
-// original query and the user's regulatory question.
+// a follow-up question combining that data with the original query and the
+// user's regulatory question. The LLM only ever sees TokenizedAnswer (never
+// grounded's real Answer) — the same protection the tool-selection Planner
+// call already gets. The LLM's narrative may then echo tokens back verbatim
+// (it never saw the real values, so it can't help but repeat what it was
+// given), so it's detokenized — not masked — before reaching the human
+// caller of /v1/ask, who, like the rest of this response, sees real data.
+// Detokenizing before any masking pass matters: masking's regex patterns
+// (e.g. a bare run of 6+ digits) can accidentally match part of a token's
+// UUID and corrupt it, the same failure mode already guarded against in
+// tokenizer.Extractor — see its TokenizeText/TokenizeJSON comments.
 func (s *Service) handleHybrid(ctx context.Context, req QueryRequest) (*QueryResponse, error) {
 	grounded, err := s.handleGrounded(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	combinedPrompt := fmt.Sprintf("Data:\n%s\n\nQuestion: %s", grounded.Answer, req.Input)
+	promptData := grounded.TokenizedAnswer
+	if promptData == "" {
+		promptData = grounded.Answer
+	}
+	combinedPrompt := fmt.Sprintf("Data:\n%s\n\nQuestion: %s", promptData, req.Input)
 	text, err := s.planner.Generate(ctx, req.Provider, hybridSystemPrompt, combinedPrompt)
 	if err != nil {
 		// The data fetch already succeeded; degrade to returning it rather
@@ -314,8 +345,18 @@ func (s *Service) handleHybrid(ctx context.Context, req QueryRequest) (*QueryRes
 		grounded.Metadata["hybrid_followup_error"] = err.Error()
 		return grounded, nil
 	}
-	maskedText, _ := masking.MaskText(req.Role, text)
-	grounded.Answer = maskedText
+	humanText := text
+	if v, ok := vault.FromContext(ctx); ok && !v.Purged() {
+		humanText = v.DetokenizeText(text)
+	}
+	grounded.Answer = humanText
+	// The grounded fetch's table/chart (if any) stays attached -- append the
+	// LLM's follow-up as a trailing text section so the UI shows chart/table
+	// and explanation together, matching the "mixed data + explanation" case.
+	if grounded.StructuredData != nil {
+		grounded.StructuredData.Sections = append(grounded.StructuredData.Sections, response.Section{Type: "text", Content: humanText})
+		grounded.RenderHint = response.RenderMixed
+	}
 	return grounded, nil
 }
 
@@ -336,9 +377,12 @@ func requestIDFrom(metadata map[string]any) string {
 type LLMPlanner struct {
 	providers       *cache.ProviderCache
 	defaultProvider string
-	tools           []string
-	mcpRegistry     mcp.MCPRegistry
-	policyLookup    PolicyLookup
+	// tools holds native tools as mcp.MCPTool (DataSource left "") so Plan
+	// can format native and MCP-discovered tools through one code path --
+	// see NewLLMPlanner and formatToolCatalog.
+	tools        []mcp.MCPTool
+	mcpRegistry  mcp.MCPRegistry
+	policyLookup PolicyLookup
 }
 
 // PolicyLookup is satisfied by policy.MemoryEngine: it lets LLMPlanner find
@@ -348,10 +392,17 @@ type PolicyLookup interface {
 	Document(role string) (policy.PolicyDocument, bool)
 }
 
-func NewLLMPlanner(providers *cache.ProviderCache, defaultProvider string, tools []string) *LLMPlanner {
-	copyTools := make([]string, len(tools))
-	copy(copyTools, tools)
-	return &LLMPlanner{providers: providers, defaultProvider: defaultProvider, tools: copyTools}
+func NewLLMPlanner(providers *cache.ProviderCache, defaultProvider string, nativeTools []tools.Tool) *LLMPlanner {
+	specs := make([]mcp.MCPTool, 0, len(nativeTools))
+	for _, tool := range nativeTools {
+		params := tool.Parameters()
+		mcpParams := make([]mcp.MCPParameter, 0, len(params))
+		for _, p := range params {
+			mcpParams = append(mcpParams, mcp.MCPParameter{Name: p.Name, Type: p.Type, Description: p.Description, Required: p.Required})
+		}
+		specs = append(specs, mcp.MCPTool{Name: tool.Name(), Description: tool.Description(), Parameters: mcpParams})
+	}
+	return &LLMPlanner{providers: providers, defaultProvider: defaultProvider, tools: specs}
 }
 
 // WithMCP attaches MCP tool discovery; without it, Plan only ever offers the
@@ -389,8 +440,7 @@ func (p *LLMPlanner) Plan(ctx context.Context, req *PromptResponse, role string,
 		return nil, err
 	}
 
-	availableTools := append([]string(nil), p.tools...)
-	toolDataSource := make(map[string]string, len(availableTools))
+	availableTools := append([]mcp.MCPTool(nil), p.tools...)
 	if p.mcpRegistry != nil && p.policyLookup != nil {
 		if doc, ok := p.policyLookup.Document(role); ok {
 			spec := resource.PolicySpec{Role: doc.Role}
@@ -401,10 +451,15 @@ func (p *LLMPlanner) Plan(ctx context.Context, req *PromptResponse, role string,
 					DeniedTools:  access.DeniedTools,
 				})
 			}
-			for _, tool := range p.mcpRegistry.GetToolsForRole(role, spec) {
-				availableTools = append(availableTools, tool.Name)
-				toolDataSource[tool.Name] = tool.DataSource
-			}
+			availableTools = append(availableTools, p.mcpRegistry.GetToolsForRole(role, spec)...)
+		}
+	}
+	toolDataSource := make(map[string]string, len(availableTools))
+	toolNames := make([]string, 0, len(availableTools))
+	for _, tool := range availableTools {
+		toolNames = append(toolNames, tool.Name)
+		if tool.DataSource != "" {
+			toolDataSource[tool.Name] = tool.DataSource
 		}
 	}
 
@@ -413,12 +468,18 @@ func (p *LLMPlanner) Plan(ctx context.Context, req *PromptResponse, role string,
 	// admission.PromptBuilderHandler) baked in at startup — since MCP tools
 	// are discovered at runtime and HTTPProvider doesn't transmit
 	// GenerateRequest.Tools over the wire; text is the only channel that
-	// actually reaches the model.
-	systemPrompt := fmt.Sprintf("Choose exactly one tool from [%s] and return tool intent only, as JSON {\"tool\":..., \"args\":...}.", strings.Join(availableTools, ", "))
+	// actually reaches the model. Each tool's description and parameters go
+	// into the prompt too, not just its name — without them the LLM has to
+	// guess argument names/types/requiredness purely from the user's
+	// phrasing, with nothing telling it what a tool actually expects.
+	systemPrompt := fmt.Sprintf(
+		"Choose exactly one tool and return tool intent only, as JSON {\"tool\":..., \"args\":...}.\n\nAvailable tools:\n%s",
+		formatToolCatalog(availableTools),
+	)
 	response, err := entry.Provider.Generate(ctx, &llm.GenerateRequest{
 		SystemPrompt: systemPrompt,
 		UserPrompt:   req.Prompt,
-		Tools:        availableTools,
+		Tools:        toolNames,
 		Metadata:     req.Metadata,
 	})
 	if err != nil {
@@ -428,6 +489,41 @@ func (p *LLMPlanner) Plan(ctx context.Context, req *PromptResponse, role string,
 		return nil, errors.New("llm returned no tool name")
 	}
 	return &Plan{Tool: response.ToolName, Params: response.Args, DataSource: toolDataSource[response.ToolName]}, nil
+}
+
+// formatToolCatalog renders each tool's name, description, and parameters
+// as plain text for the system prompt — the only channel that reaches the
+// model (see the comment in Plan above): HTTPProvider never transmits
+// GenerateRequest.Tools as structured data, so a tool's schema has to be
+// spelled out in the prompt text itself or the model never sees it at all.
+func formatToolCatalog(toolsList []mcp.MCPTool) string {
+	lines := make([]string, 0, len(toolsList))
+	for _, tool := range toolsList {
+		line := "- " + tool.Name
+		if tool.Description != "" {
+			line += ": " + tool.Description
+		}
+		if len(tool.Parameters) > 0 {
+			parts := make([]string, 0, len(tool.Parameters))
+			for _, param := range tool.Parameters {
+				requiredness := "optional"
+				if param.Required {
+					requiredness = "required"
+				}
+				part := fmt.Sprintf("%s (%s, %s)", param.Name, param.Type, requiredness)
+				if len(param.Enum) > 0 {
+					part += fmt.Sprintf(" [one of: %s]", strings.Join(param.Enum, "|"))
+				}
+				if param.Description != "" {
+					part += " - " + param.Description
+				}
+				parts = append(parts, part)
+			}
+			line += "\n  Parameters: " + strings.Join(parts, "; ")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Generate answers a prompt directly with no tool call — used for
@@ -564,51 +660,92 @@ func (b *DefaultPromptBuilder) Build(ctx context.Context, req *PromptRequest) (*
 	return &PromptResponse{Prompt: prompt, Masked: masked, Metadata: metadata}, nil
 }
 
-// DefaultResponseBuilder formats the native SearchTransactions shape
-// specially (existing behavior); any other tool result (in particular,
-// arbitrary MCP tool JSON) is masked generically via masking.MaskJSON
-// instead, since it has no fixed schema to format against.
-type DefaultResponseBuilder struct{}
+// DefaultResponseBuilder redacts a tool result generically -- no field name
+// or result shape is assumed (see redactJSON), since Sentinel isn't tied to
+// any one domain: a financial transaction, a support ticket, an inventory
+// record, or anything else a native or MCP tool returns is handled the same
+// way. It also runs the already-redacted result through a Visualizer so the
+// UI can render a table/chart instead of plain text for the specific tool
+// shapes it *does* recognize (internal/response/visualizer.go, keyed by
+// tool name, e.g. search_transactions) -- that's presentation on top of an
+// already-redacted result, not a dependency Build itself has on any
+// particular tool or field name. See internal/response's package doc for
+// why enrichment must only ever happen after redaction, never before.
+//
+// Redaction here prefers reversible tokenization (extractor, a
+// *tokenizer.Extractor writing into this request's live vault.Vault) over
+// masking.MaskText/MaskJSON's irreversible "****"/"[REDACTED]": a value
+// leaving toward the caller becomes an ACCT-<uuid>-shaped token, resolvable
+// back to the real value only by this same in-flight request (e.g. hybrid
+// mode's follow-up LLM call, which runs before the vault is purged) --
+// never persisted, never resolvable after the response is sent. See
+// tokenizer.Extractor.TokenizeText/TokenizeJSON for why that's Layer-1-only
+// (no LLM escalation) and mirrors masking's own auditor bypass.
+//
+// masking.MaskText/MaskJSON stay as the fallback for when there's no live
+// vault to tokenize into -- extractor unset, or no vault.Vault attached to
+// ctx (e.g. Service.extractor was never wired, so handleTokenizedFlow never
+// created one) -- so redaction never silently no-ops just because
+// tokenization isn't available for this request.
+type DefaultResponseBuilder struct {
+	visualizer *response.Visualizer
+	extractor  *tokenizer.Extractor
+}
 
-func NewDefaultResponseBuilder() *DefaultResponseBuilder { return &DefaultResponseBuilder{} }
+func NewDefaultResponseBuilder() *DefaultResponseBuilder {
+	return &DefaultResponseBuilder{visualizer: response.NewVisualizer()}
+}
+
+// WithTokenizer wires the same *tokenizer.Extractor instance used for
+// input-side query tokenization (Service.WithTokenizer) into response
+// building, so a real value tokenized on the way in and one tokenized on
+// the way out both land in the same request vault and -- if it's the same
+// value -- collapse to the same token.
+func (b *DefaultResponseBuilder) WithTokenizer(extractor *tokenizer.Extractor) *DefaultResponseBuilder {
+	b.extractor = extractor
+	return b
+}
+
+// redactJSON is Build's single choke point for "protect this before it
+// leaves Sentinel": tokenize when a live vault is available, otherwise fall
+// back to masking, so there is exactly one place -- not one per call site --
+// that has to get the fallback decision right. It's a generic tree walk
+// over whatever JSON the tool returned (see tokenizer.Extractor.TokenizeJSON
+// / masking.MaskJSON) -- no field name or tool result shape is assumed, so
+// this works the same for a financial transaction, a support ticket, an
+// inventory record, or anything else a tool might return.
+func (b *DefaultResponseBuilder) redactJSON(ctx context.Context, role string, raw []byte) ([]byte, bool, error) {
+	if b.extractor != nil {
+		if v, ok := vault.FromContext(ctx); ok && !v.Purged() {
+			return b.extractor.TokenizeJSON(v, role, raw)
+		}
+	}
+	return masking.MaskJSON(role, raw)
+}
 
 func (b *DefaultResponseBuilder) Build(ctx context.Context, req *ResponseRequest) (*QueryResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	var result tools.QueryResult
-	if err := json.Unmarshal(req.RawResult, &result); err == nil && (result.Summary != "" || len(result.Transactions) > 0) {
-		lines := make([]string, 0, len(result.Transactions)+1)
-		lines = append(lines, result.Summary)
-		for _, txn := range result.Transactions {
-			line := fmt.Sprintf(
-				"- id=%s status=%s amount=$%.2f account_number=%s ssn=%s merchant=%s occurred_at=%s",
-				txn.ID,
-				txn.Status,
-				txn.Amount,
-				txn.AccountNumber,
-				txn.SSN,
-				txn.Merchant,
-				txn.OccurredAt.UTC().Format(time.RFC3339),
-			)
-			maskedLine, _ := masking.MaskText(req.Role, line)
-			lines = append(lines, maskedLine)
-		}
-		return &QueryResponse{
-			Answer:    strings.Join(lines, "\n"),
-			Masked:    req.Role != "auditor",
-			RawResult: append([]byte(nil), req.RawResult...),
-			Metadata:  req.Metadata,
-		}, nil
-	}
-	maskedJSON, masked, err := masking.MaskJSON(req.Role, req.RawResult)
+	redactedJSON, redacted, err := b.redactJSON(ctx, req.Role, req.RawResult)
 	if err != nil {
 		return nil, fmt.Errorf("decode tool result: %w", err)
 	}
+	tracelog.Emit("PII", fmt.Sprintf("role=%s tool=%s masked=%t", req.Role, req.Tool, redacted), req.RawResult, redactedJSON)
+	// Answer is the real tool result, not the tokenized/masked copy:
+	// /v1/ask's caller is a human Sentinel already authenticated and
+	// authorized for this query (see internal/admission) — there's no
+	// second, lower-trust audience to protect this response from, unlike
+	// an LLM. redactedJSON is kept only as TokenizedAnswer, for
+	// handleHybrid's follow-up LLM call, which does need protecting.
+	rich := b.visualizer.Enrich(req.Tool, req.RawResult, string(req.RawResult))
 	return &QueryResponse{
-		Answer:    string(maskedJSON),
-		Masked:    masked,
-		RawResult: append([]byte(nil), req.RawResult...),
-		Metadata:  req.Metadata,
+		Answer:          string(req.RawResult),
+		Masked:          false,
+		TokenizedAnswer: string(redactedJSON),
+		RawResult:       append([]byte(nil), req.RawResult...),
+		Metadata:        req.Metadata,
+		RenderHint:      rich.RenderHint,
+		StructuredData:  rich.StructuredData,
 	}, nil
 }

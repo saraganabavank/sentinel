@@ -14,8 +14,18 @@ func TestHTTPClientDiscover(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req jsonRPCRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Method != "tools/list" {
-			t.Fatalf("expected tools/list, got %s", req.Method)
+		switch req.Method {
+		case "initialize":
+			result, _ := json.Marshal(map[string]any{"protocolVersion": mcpProtocolVersion})
+			_ = json.NewEncoder(w).Encode(jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+			return
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			// falls through below
+		default:
+			t.Fatalf("unexpected method %s", req.Method)
 		}
 		result := map[string]any{
 			"tools": []map[string]any{

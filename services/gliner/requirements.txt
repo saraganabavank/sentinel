@@ -1,0 +1,4 @@
+grpcio>=1.67
+grpcio-tools>=1.67
+gliner>=0.2.13
+torch>=2.2

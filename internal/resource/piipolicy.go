@@ -3,17 +3,24 @@ package resource
 // PIIRule declares one sensitive-data pattern and what to do when it's
 // found, the wire form of pii.Rule — see internal/pii's package doc for how
 // Action applies only on the output (masking) side, not the input
-// (tokenization) side. Type is "regex" or "regex+luhn" (the latter for
-// card-shaped numbers, rejecting anything that fails the Luhn checksum);
-// there is no ML/NER rule type yet — contextual name extraction remains the
-// fixed Layer 2 built into internal/tokenizer.
+// (tokenization) side. Type is "regex", "regex+luhn" (the latter for
+// card-shaped numbers, rejecting anything that fails the Luhn checksum), or
+// "ml" — the latter has no Pattern; Label is the entity type (e.g.
+// "person", "address") requested from the configured MLDetector
+// (urchade/gliner_large-v2.1 via services/gliner) at query time, and
+// MinScore is the confidence floor a hit must clear (defaults to
+// pii.DefaultMLMinScore when zero). "ml" rules only ever apply on the input
+// (tokenizer) side — masking's dynamic-rule loop skips any rule with no
+// Pattern.
 type PIIRule struct {
-	Name        string `json:"name" yaml:"name"`
-	Type        string `json:"type" yaml:"type"`
-	Pattern     string `json:"pattern" yaml:"pattern"`
-	Action      string `json:"action" yaml:"action"`
-	MaskChar    string `json:"maskChar,omitempty" yaml:"maskChar,omitempty"`
-	PreserveEnd int    `json:"preserveEnd,omitempty" yaml:"preserveEnd,omitempty"`
+	Name        string  `json:"name" yaml:"name"`
+	Type        string  `json:"type" yaml:"type"`
+	Pattern     string  `json:"pattern,omitempty" yaml:"pattern,omitempty"`
+	Label       string  `json:"label,omitempty" yaml:"label,omitempty"`
+	MinScore    float64 `json:"minScore,omitempty" yaml:"minScore,omitempty"`
+	Action      string  `json:"action" yaml:"action"`
+	MaskChar    string  `json:"maskChar,omitempty" yaml:"maskChar,omitempty"`
+	PreserveEnd int     `json:"preserveEnd,omitempty" yaml:"preserveEnd,omitempty"`
 }
 
 type PIIPolicySpec struct {

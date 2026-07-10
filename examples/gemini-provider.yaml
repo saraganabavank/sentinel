@@ -1,0 +1,17 @@
+# Gemini needs no vendor-specific code: it exposes an OpenAI-compatible
+# chat-completions endpoint (Bearer auth, {model, messages} request shape),
+# so it's configured exactly like examples/llmprovider.yaml, just pointed at
+# Google's endpoint instead of OpenAI's -- see internal/llm/http_provider.go.
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: gemini
+spec:
+  provider: gemini
+  model: gemini-flash-latest
+  endpoint: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+  method: POST
+  secretRef: gemini-secret
+  authType: Bearer
+  authHeader: Authorization
+  timeoutSeconds: 60

@@ -300,11 +300,17 @@ func TestGroundedQueryViaMCP(t *testing.T) {
 	if lastCall.TenantID == "" {
 		t.Fatal("expected non-empty tenant_id in the MCP call")
 	}
-	if !strings.Contains(resp.Answer, "****") && !strings.Contains(resp.Answer, "REDACTED") {
-		t.Fatalf("expected masked account_number/ssn in the answer, got: %s", resp.Answer)
+	// /v1/ask's caller is already the authenticated, authorized human this
+	// query was made on behalf of, so the answer carries real data, not
+	// vault tokens or masking's irreversible "****"/"[REDACTED]". Tokens
+	// exist only for a second LLM call (see TestHybridQuery), never for
+	// the human-facing response — see DefaultResponseBuilder.Build in
+	// internal/dataplane/service.go.
+	if !strings.Contains(resp.Answer, "1234567890") || !strings.Contains(resp.Answer, "123-45-6789") {
+		t.Fatalf("expected real account_number/ssn in the answer, got: %s", resp.Answer)
 	}
-	if strings.Contains(resp.Answer, "1234567890") || strings.Contains(resp.Answer, "123-45-6789") {
-		t.Fatalf("unmasked PII leaked into the answer: %s", resp.Answer)
+	if strings.Contains(resp.Answer, "ACCT-") || strings.Contains(resp.Answer, "SSN-") {
+		t.Fatalf("vault token leaked into the human-facing answer instead of the real value: %s", resp.Answer)
 	}
 	record := env.latestAuditRecord(t)
 	if record.QueryType != "grounded" {
@@ -331,6 +337,19 @@ func TestHybridQuery(t *testing.T) {
 	}
 	if !strings.Contains(resp.Answer, "Combined analysis") {
 		t.Fatalf("expected the hybrid follow-up answer, got: %s", resp.Answer)
+	}
+	// The scripted LLM echoes its own prompt back into the reply (see
+	// newScriptedLLMServer's "real data fetched" case), so resp.Answer
+	// here doubles as a window into exactly what the second (hybrid) LLM
+	// call actually received: it must be the tokenized copy, not real
+	// data — same protection the tool-selection call already gets — and
+	// since the LLM only ever saw tokens, whatever it echoes back must be
+	// detokenized before it reaches the human caller of /v1/ask.
+	if !strings.Contains(resp.Answer, "1234567890") || !strings.Contains(resp.Answer, "123-45-6789") {
+		t.Fatalf("expected the real account_number/ssn detokenized into the final answer, got: %s", resp.Answer)
+	}
+	if strings.Contains(resp.Answer, "ACCT-") || strings.Contains(resp.Answer, "SSN-") {
+		t.Fatalf("a vault token leaked into the human-facing hybrid answer undetokenized: %s", resp.Answer)
 	}
 	record := env.latestAuditRecord(t)
 	if record.QueryType != "hybrid" {

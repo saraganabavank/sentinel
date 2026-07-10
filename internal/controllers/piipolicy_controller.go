@@ -83,33 +83,52 @@ func compilePIIRules(specs []resource.PIIRule) ([]pii.Rule, error) {
 		if name == "" {
 			return nil, fmt.Errorf("rule missing name")
 		}
-		var ruleType pii.RuleType
-		switch strings.ToLower(strings.TrimSpace(spec.Type)) {
-		case string(pii.RuleRegex):
-			ruleType = pii.RuleRegex
-		case string(pii.RuleRegexLuhn):
-			ruleType = pii.RuleRegexLuhn
-		default:
-			return nil, fmt.Errorf("rule %q: unknown type %q (expected %q or %q)", name, spec.Type, pii.RuleRegex, pii.RuleRegexLuhn)
-		}
-		pattern, err := regexp.Compile(spec.Pattern)
-		if err != nil {
-			return nil, fmt.Errorf("rule %q: invalid pattern: %w", name, err)
-		}
 		action := pii.ActionType(strings.ToUpper(strings.TrimSpace(spec.Action)))
 		switch action {
 		case pii.ActionRedact, pii.ActionMask, pii.ActionHash:
 		default:
 			return nil, fmt.Errorf("rule %q: unknown action %q (expected REDACT, MASK, or HASH)", name, spec.Action)
 		}
-		rules = append(rules, pii.Rule{
-			Name:        name,
-			Type:        ruleType,
-			Pattern:     pattern,
-			Action:      action,
-			MaskChar:    spec.MaskChar,
-			PreserveEnd: spec.PreserveEnd,
-		})
+
+		ruleType := pii.RuleType(strings.ToLower(strings.TrimSpace(spec.Type)))
+		switch ruleType {
+		case pii.RuleRegex, pii.RuleRegexLuhn:
+			pattern, err := regexp.Compile(spec.Pattern)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q: invalid pattern: %w", name, err)
+			}
+			rules = append(rules, pii.Rule{
+				Name:        name,
+				Type:        ruleType,
+				Pattern:     pattern,
+				Action:      action,
+				MaskChar:    spec.MaskChar,
+				PreserveEnd: spec.PreserveEnd,
+			})
+		case pii.RuleML:
+			label := strings.TrimSpace(spec.Label)
+			if label == "" {
+				return nil, fmt.Errorf("rule %q: type %q requires a non-empty label", name, pii.RuleML)
+			}
+			minScore := spec.MinScore
+			if minScore == 0 {
+				minScore = pii.DefaultMLMinScore
+			}
+			if minScore < 0 || minScore > 1 {
+				return nil, fmt.Errorf("rule %q: minScore %v must be between 0 and 1", name, spec.MinScore)
+			}
+			rules = append(rules, pii.Rule{
+				Name:        name,
+				Type:        ruleType,
+				Label:       label,
+				MinScore:    minScore,
+				Action:      action,
+				MaskChar:    spec.MaskChar,
+				PreserveEnd: spec.PreserveEnd,
+			})
+		default:
+			return nil, fmt.Errorf("rule %q: unknown type %q (expected %q, %q, or %q)", name, spec.Type, pii.RuleRegex, pii.RuleRegexLuhn, pii.RuleML)
+		}
 	}
 	return rules, nil
 }

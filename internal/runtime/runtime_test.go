@@ -73,14 +73,15 @@ func TestAskFlow(t *testing.T) {
 	if out.AuditID == "" {
 		t.Fatal("expected audit id")
 	}
-	if !strings.Contains(out.Answer, "****5678") {
-		t.Fatalf("expected masked account number in answer: %s", out.Answer)
+	// /v1/ask's caller is already the authenticated, authorized human this
+	// query was made on behalf of, so the answer carries real data, not
+	// vault tokens or masking's irreversible "****"/"[REDACTED]" — see
+	// DefaultResponseBuilder.Build in internal/dataplane/service.go.
+	if !strings.Contains(out.Answer, "1234567812345678") {
+		t.Fatalf("expected real account number in answer: %s", out.Answer)
 	}
-	if !strings.Contains(out.Answer, "[REDACTED]") {
-		t.Fatalf("expected masked ssn in answer: %s", out.Answer)
-	}
-	if strings.Contains(out.Answer, "1234567812345678") {
-		t.Fatalf("unmasked account number leaked: %s", out.Answer)
+	if strings.Contains(out.Answer, "ACCT-") || strings.Contains(out.Answer, "SSN-") {
+		t.Fatalf("vault token leaked into the human-facing answer instead of the real value: %s", out.Answer)
 	}
 
 	mem, ok := app.Storage.(*storage.MemoryClient)

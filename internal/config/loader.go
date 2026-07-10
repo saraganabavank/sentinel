@@ -39,6 +39,10 @@ func Default() Config {
 			Burst:             10,
 		},
 		TLS: TLSConfig{Enabled: false},
+		PII: PIIConfig{
+			GLiNEREndpoint:      "",
+			GLiNERTimeoutMillis: 800,
+		},
 	}
 }
 
@@ -111,6 +115,12 @@ func FromViper(v *viper.Viper) Config {
 	}
 	if value := strings.TrimSpace(v.GetString("tls.key-ref")); value != "" {
 		cfg.TLS.KeyRef = value
+	}
+	if value := strings.TrimSpace(v.GetString("pii.gliner-endpoint")); value != "" {
+		cfg.PII.GLiNEREndpoint = value
+	}
+	if value := v.GetInt("pii.gliner-timeout-ms"); value > 0 {
+		cfg.PII.GLiNERTimeoutMillis = value
 	}
 	return cfg
 }

@@ -298,3 +298,109 @@ func TestExtractDisableLLM(t *testing.T) {
 		t.Fatal("expected DisableLLM to suppress the LLM layer entirely")
 	}
 }
+
+// fakeMLDetector stands in for pii.GLiNERClient in tests, so the tokenizer's
+// ML layer can be exercised without a real HTTP call to a Python service.
+type fakeMLDetector struct {
+	entities  []pii.MLEntity
+	err       error
+	gotText   string
+	gotLabels []string
+}
+
+func (f *fakeMLDetector) Detect(ctx context.Context, text string, labels []string) ([]pii.MLEntity, error) {
+	f.gotText = text
+	f.gotLabels = labels
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.entities, nil
+}
+
+func TestExtractMLLayerTokenizesContextualEntity(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "ml-contextual", Rules: []pii.Rule{
+			{Name: "CUST_NAME", Type: pii.RuleML, Label: "person", MinScore: 0.6, Action: pii.ActionRedact},
+		}},
+	})
+	detector := &fakeMLDetector{entities: []pii.MLEntity{
+		{Text: "Ravi Kumar", Label: "person", Score: 0.9, Start: 0, End: 10},
+	}}
+	e := NewExtractor(nil, nil).UsePIIEngine(engine).UseMLDetector(detector)
+	result, err := e.Extract(context.Background(), v, "Ravi Kumar disputes a charge")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "Ravi Kumar") {
+		t.Fatalf("expected the ML-detected name to be replaced, got: %s", result.Tokenized)
+	}
+	if !strings.Contains(result.Tokenized, "CUST_NAME-") {
+		t.Fatalf("expected a CUST_NAME- token from the ML rule, got: %s", result.Tokenized)
+	}
+	if len(detector.gotLabels) != 1 || detector.gotLabels[0] != "person" {
+		t.Fatalf("expected the detector to be asked for exactly the PIIPolicy's declared label, got %v", detector.gotLabels)
+	}
+}
+
+func TestExtractMLLayerRejectsBelowMinScore(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "ml-contextual", Rules: []pii.Rule{
+			{Name: "CUST_NAME", Type: pii.RuleML, Label: "person", MinScore: 0.9, Action: pii.ActionRedact},
+		}},
+	})
+	detector := &fakeMLDetector{entities: []pii.MLEntity{
+		{Text: "Ravi Kumar", Label: "person", Score: 0.5, Start: 0, End: 10},
+	}}
+	e := NewExtractor(nil, nil).UsePIIEngine(engine).UseMLDetector(detector)
+	result, err := e.Extract(context.Background(), v, "Ravi Kumar disputes a charge")
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if strings.Contains(result.Tokenized, "CUST_NAME-") {
+		t.Fatal("expected a below-threshold ML hit to be rejected")
+	}
+	if !strings.Contains(result.Tokenized, "Ravi Kumar") {
+		t.Fatal("expected the low-confidence name to remain untouched")
+	}
+}
+
+func TestExtractMLLayerFailsOpenOnDetectorError(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "ml-contextual", Rules: []pii.Rule{
+			{Name: "CUST_NAME", Type: pii.RuleML, Label: "person", MinScore: 0.6, Action: pii.ActionRedact},
+		}},
+	})
+	detector := &fakeMLDetector{err: errors.New("connection refused")}
+	e := NewExtractor(nil, nil).UsePIIEngine(engine).UseMLDetector(detector)
+	result, err := e.Extract(context.Background(), v, "Ravi Kumar disputes a charge")
+	if err != nil {
+		t.Fatalf("expected the request to succeed even when the ML detector errors (fail open), got: %v", err)
+	}
+	if result.Tokenized != "Ravi Kumar disputes a charge" {
+		t.Fatalf("expected the query unchanged when the ML layer fails, got: %s", result.Tokenized)
+	}
+}
+
+func TestExtractMLLayerNotConsultedWithoutMLRules(t *testing.T) {
+	v := vault.New()
+	engine := pii.NewMemoryEngine()
+	engine.Reload([]pii.Document{
+		{Name: "finance-default", Rules: []pii.Rule{
+			{Name: "IBAN", Type: pii.RuleRegex, Pattern: regexp.MustCompile(`\b[A-Z]{2}\d{2}\b`), Action: pii.ActionRedact},
+		}},
+	})
+	detector := &fakeMLDetector{}
+	e := NewExtractor(nil, nil).UsePIIEngine(engine).UseMLDetector(detector)
+	if _, err := e.Extract(context.Background(), v, "some text"); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if detector.gotLabels != nil {
+		t.Fatal("expected the ML detector to never be called when no RuleML rules are configured")
+	}
+}

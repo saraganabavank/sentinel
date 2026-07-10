@@ -41,11 +41,27 @@ const (
 	// what tells a real card number apart from any other 13-19 digit run
 	// (an invoice number, a phone number fragment, ...).
 	RuleRegexLuhn RuleType = "regex+luhn"
+	// RuleML has no Pattern at all: Label names the entity type to ask an
+	// MLDetector (see mlclient.go) for at query time — for contextual
+	// entities (a person's name, a free-text address) that have no fixed
+	// shape a regex could express. Masking (the output side) ignores these
+	// rules entirely: MaskText's dynamic-rule loop already skips any rule
+	// with a nil Pattern, so this only ever applies on the input
+	// (tokenizer) side.
+	RuleML RuleType = "ml"
 )
+
+// DefaultMLMinScore is the confidence floor applied to an RuleML rule that
+// doesn't set its own MinScore — chosen to reject GLiNER's low-confidence
+// guesses without also throwing away real hits (GLiNER's own examples
+// routinely score well above 0.9 for a clean match).
+const DefaultMLMinScore = 0.6
 
 // Rule is one compiled, ready-to-apply detection+action pair — the runtime
 // form of resource.PIIRule, kept resource-agnostic the same way
-// policy.PolicyDocument is kept separate from resource.Policy.
+// policy.PolicyDocument is kept separate from resource.Policy. Label and
+// MinScore are only meaningful when Type is RuleML; Pattern is only
+// meaningful otherwise.
 type Rule struct {
 	Name        string
 	Type        RuleType
@@ -53,6 +69,8 @@ type Rule struct {
 	Action      ActionType
 	MaskChar    string
 	PreserveEnd int
+	Label       string
+	MinScore    float64
 }
 
 // Apply renders value according to the rule's Action, for the masking

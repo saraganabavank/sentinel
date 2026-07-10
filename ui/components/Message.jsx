@@ -51,12 +51,38 @@ window.Sentinel.Message = function Message({ message, onRetry, showMetadata }) {
               isUser ? "bg-[var(--user-msg-bg)] text-[var(--text-primary)]" : "text-[var(--text-primary)]"
             }`}
           >
-            {isUser ? <p className="whitespace-pre-wrap">{message.content}</p> : window.Sentinel.markdown.render(message.content, message.id)}
+            {isUser ? <p className="whitespace-pre-wrap">{message.content}</p> : window.Sentinel.Renderer.render(message.content, message.id)}
           </div>
           {!isUser && showMetadata && metadataSummary(message) && (
             <div className="border-t border-[var(--border)] mt-1.5 pt-1.5 px-1 text-xs text-[var(--text-secondary)]">
               {metadataSummary(message)}
             </div>
+          )}
+          {!isUser && message.reasoning && (
+            <details className="mt-1.5 px-1 text-xs text-[var(--text-secondary)]">
+              <summary className="cursor-pointer select-none hover:text-[var(--text-primary)]">Reasoning</summary>
+              <div className="mt-1.5 pl-2 border-l-2 border-[var(--border)]">
+                {window.Sentinel.Renderer.render(message.reasoning, `${message.id}-reasoning`)}
+              </div>
+            </details>
+          )}
+          {!isUser && Array.isArray(message.sources) && message.sources.length > 0 && (
+            <details className="mt-1.5 px-1 text-xs text-[var(--text-secondary)]">
+              <summary className="cursor-pointer select-none hover:text-[var(--text-primary)]">Sources ({message.sources.length})</summary>
+              <ul className="mt-1.5 pl-4 list-disc space-y-1">
+                {message.sources.map((s, i) => (
+                  <li key={i}>
+                    {s.url ? (
+                      <a href={s.url} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:underline">
+                        {s.title || s.url}
+                      </a>
+                    ) : (
+                      s.title || String(s)
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </div>
       </div>

@@ -81,7 +81,9 @@ func newCapturingLLMServer() (server *httptest.Server, prompts func() []captured
 // TestTokenizationGatewayGroundedQuery is the manual-test scenario from the
 // spec, automated: a query containing a real account number should reach
 // the LLM only as a token, reach the MCP server only as the real value, and
-// reach the user only masked.
+// reach the user (the caller of /v1/ask, already authenticated and
+// authorized for this query) as real, human-readable data — see
+// DefaultResponseBuilder.Build in internal/dataplane/service.go.
 func TestTokenizationGatewayGroundedQuery(t *testing.T) {
 	llmServer, prompts := newCapturingLLMServer()
 	env := buildMCPTestEnv(t, llmServer)
@@ -120,9 +122,14 @@ func TestTokenizationGatewayGroundedQuery(t *testing.T) {
 		t.Fatalf("expected the MCP server to receive the real account number, got %v", lastCall.Arguments["account_id"])
 	}
 
-	// What the user received: masked.
-	if strings.Contains(resp.Answer, "1234567890") {
-		t.Fatalf("raw account number leaked into the final answer: %s", resp.Answer)
+	// What the user received: the real value — /v1/ask's caller is the
+	// authorized human this query was for, not a third party to protect
+	// the response from.
+	if !strings.Contains(resp.Answer, "1234567890") {
+		t.Fatalf("expected the real account number in the final answer, got: %s", resp.Answer)
+	}
+	if accountTokenPattern.MatchString(resp.Answer) {
+		t.Fatalf("a vault token leaked into the human-facing answer instead of the real value: %s", resp.Answer)
 	}
 
 	// Audit log: tokenized query, token IDs only, purge confirmed.

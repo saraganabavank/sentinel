@@ -105,6 +105,27 @@ func (v *Vault) Detokenize(token string) (string, error) {
 	return string(real), nil
 }
 
+// tokenSubstringPattern is TokenPattern without the ^...$ anchors, for
+// finding token-shaped substrings embedded inside a larger string (an LLM's
+// generated narrative, which may echo a token back verbatim since it only
+// ever saw tokenized data) — as opposed to IsToken's whole-string check.
+var tokenSubstringPattern = regexp.MustCompile(`[A-Z][A-Z0-9_]*-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+
+// DetokenizeText replaces every token-shaped substring in text with its
+// real value from v. A substring that merely looks like a token but isn't
+// one this vault issued (Detokenize returns an error) is left exactly as
+// it appeared — this is a best-effort pass over free text, not a strict
+// decode, since the text may be arbitrary LLM output.
+func (v *Vault) DetokenizeText(text string) string {
+	return tokenSubstringPattern.ReplaceAllStringFunc(text, func(tok string) string {
+		real, err := v.Detokenize(tok)
+		if err != nil {
+			return tok
+		}
+		return real
+	})
+}
+
 // Purge destroys every real value held by the vault: each one is zeroed in
 // place before its map entry is deleted, so no plaintext is left sitting in
 // memory waiting for the GC to reclaim it. Safe to call more than once (and
