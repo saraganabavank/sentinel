@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/sentinel/internal/vault"
+	"github.com/saraganabavank/sentinel/internal/vault"
 )
 
 // fakeExecutor records the params it was actually called with, so tests can

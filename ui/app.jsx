@@ -34,6 +34,7 @@ function uuid() {
 function App() {
   const auth = window.Sentinel.useAuth();
   const api = window.Sentinel.useSentinelAPI(auth.token);
+  const resourcesApi = window.Sentinel.useResources(auth.token);
   const conv = window.Sentinel.useConversations();
   const providersState = window.Sentinel.useProviders(api, auth.token);
 
@@ -42,6 +43,7 @@ function App() {
   const [loading, setLoading] = React.useState(false);
   const [auditOpen, setAuditOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [view, setView] = React.useState("chat"); // chat | resources
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false);
   const abortRef = React.useRef(null);
 
@@ -74,11 +76,13 @@ function App() {
     const id = conv.newConversation(selectedProvider);
     conv.setActiveId(id);
     setMobileSidebarOpen(false);
+    setView("chat");
   };
 
   const handleSelectConversation = (id) => {
     conv.setActiveId(id);
     setMobileSidebarOpen(false);
+    setView("chat");
   };
 
   const ensureConversation = () => {
@@ -144,31 +148,41 @@ function App() {
         onNewChat={handleNewChat}
         identity={auth.identity}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenResources={() => {
+          setView("resources");
+          setMobileSidebarOpen(false);
+        }}
         onLogout={auth.logout}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
-      <window.Sentinel.ChatArea
-        conversation={conv.activeConversation}
-        identity={auth.identity}
-        providers={providersState.providers}
-        selectedProvider={selectedProvider}
-        onSelectProvider={setSelectedProvider}
-        onSend={sendMessage}
-        loading={loading}
-        onStop={handleStop}
-        onRetry={handleRetry}
-        showMetadata={settings.showMetadata}
-        auditOpen={auditOpen}
-        onToggleAudit={() => setAuditOpen((o) => !o)}
-        onOpenSidebar={() => setMobileSidebarOpen(true)}
-      />
+      {view === "resources" ? (
+        <window.Sentinel.ResourcesView api={resourcesApi} onBack={() => setView("chat")} />
+      ) : (
+        <>
+          <window.Sentinel.ChatArea
+            conversation={conv.activeConversation}
+            identity={auth.identity}
+            providers={providersState.providers}
+            selectedProvider={selectedProvider}
+            onSelectProvider={setSelectedProvider}
+            onSend={sendMessage}
+            loading={loading}
+            onStop={handleStop}
+            onRetry={handleRetry}
+            showMetadata={settings.showMetadata}
+            auditOpen={auditOpen}
+            onToggleAudit={() => setAuditOpen((o) => !o)}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+          />
 
-      {auditOpen && (
-        <div className="hidden lg:block w-[280px] shrink-0">
-          <window.Sentinel.AuditPanel message={lastAssistantMessage} onClose={() => setAuditOpen(false)} />
-        </div>
+          {auditOpen && (
+            <div className="hidden lg:block w-[280px] shrink-0">
+              <window.Sentinel.AuditPanel message={lastAssistantMessage} onClose={() => setAuditOpen(false)} />
+            </div>
+          )}
+        </>
       )}
 
       {settingsOpen && (

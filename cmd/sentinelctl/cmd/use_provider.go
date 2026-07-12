@@ -5,8 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/internal/clientconfig"
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/clientconfig"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 func NewCmdUseProvider(f *Factory) *cobra.Command {

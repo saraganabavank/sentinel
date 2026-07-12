@@ -17,10 +17,10 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/config"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/repository"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/server"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/service"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/config"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/repository"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/server"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/service"
 )
 
 func main() {

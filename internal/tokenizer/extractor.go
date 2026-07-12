@@ -17,9 +17,9 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/llm"
-	"github.com/example/sentinel/internal/pii"
-	"github.com/example/sentinel/internal/vault"
+	"github.com/saraganabavank/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/vault"
 )
 
 // Entity type prefixes — these become the {TYPE} half of a vault token

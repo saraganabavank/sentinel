@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -135,6 +136,13 @@ func (c *EtcdClient) Close() error {
 		return nil
 	}
 	return c.client.Close()
+}
+
+// Snapshot streams a full point-in-time etcd snapshot -- the same
+// Maintenance API `etcdctl snapshot save` calls under the hood. Satisfies
+// BackupManager's SnapshotSource interface (see backup.go).
+func (c *EtcdClient) Snapshot(ctx context.Context) (io.ReadCloser, error) {
+	return c.client.Snapshot(ctx)
 }
 
 func (c *EtcdClient) fullKey(key string) string {

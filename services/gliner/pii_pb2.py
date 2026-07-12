@@ -24,14 +24,14 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\tpii.proto\x12\x0fsentinel.pii.v1\"-\n\rDetectRequest\x12\x0c\n\x04text\x18\x01 \x01(\t\x12\x0e\n\x06labels\x18\x02 \x03(\t\"P\n\x06\x45ntity\x12\x0c\n\x04text\x18\x01 \x01(\t\x12\r\n\x05label\x18\x02 \x01(\t\x12\r\n\x05score\x18\x03 \x01(\x01\x12\r\n\x05start\x18\x04 \x01(\x05\x12\x0b\n\x03\x65nd\x18\x05 \x01(\x05\";\n\x0e\x44\x65tectResponse\x12)\n\x08\x65ntities\x18\x01 \x03(\x0b\x32\x17.sentinel.pii.v1.Entity2X\n\x0bPIIDetector\x12I\n\x06\x44\x65tect\x12\x1e.sentinel.pii.v1.DetectRequest\x1a\x1f.sentinel.pii.v1.DetectResponseB4Z2github.com/example/sentinel/pkg/proto/pii/v1;piiv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\tpii.proto\x12\x0fsentinel.pii.v1\"-\n\rDetectRequest\x12\x0c\n\x04text\x18\x01 \x01(\t\x12\x0e\n\x06labels\x18\x02 \x03(\t\"P\n\x06\x45ntity\x12\x0c\n\x04text\x18\x01 \x01(\t\x12\r\n\x05label\x18\x02 \x01(\t\x12\r\n\x05score\x18\x03 \x01(\x01\x12\r\n\x05start\x18\x04 \x01(\x05\x12\x0b\n\x03\x65nd\x18\x05 \x01(\x05\";\n\x0e\x44\x65tectResponse\x12)\n\x08\x65ntities\x18\x01 \x03(\x0b\x32\x17.sentinel.pii.v1.Entity2X\n\x0bPIIDetector\x12I\n\x06\x44\x65tect\x12\x1e.sentinel.pii.v1.DetectRequest\x1a\x1f.sentinel.pii.v1.DetectResponseB;Z9github.com/saraganabavank/sentinel/pkg/proto/pii/v1;piiv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'pii_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
-  _globals['DESCRIPTOR']._serialized_options = b'Z2github.com/example/sentinel/pkg/proto/pii/v1;piiv1'
+  _globals['DESCRIPTOR']._serialized_options = b'Z9github.com/saraganabavank/sentinel/pkg/proto/pii/v1;piiv1'
   _globals['_DETECTREQUEST']._serialized_start=30
   _globals['_DETECTREQUEST']._serialized_end=75
   _globals['_ENTITY']._serialized_start=77

@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 func NewCmdAudit(f *Factory) *cobra.Command {

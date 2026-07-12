@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
 )
 
 // ValidationError reports every rule a request violated in one place,

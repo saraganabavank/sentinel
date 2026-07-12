@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/pkg/sdk"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/pkg/sdk"
 )
 
 func NewCmdDescribe(f *Factory) *cobra.Command {
@@ -95,18 +95,6 @@ func printDescribe(plural string, payload []byte) error {
 		fmt.Printf("Secret Ref:   %s\n", d.Spec.SecretRef)
 		fmt.Printf("Tools:        %s\n", joinOrDash(d.Spec.Tools))
 		printStatus(d.Status)
-	case "tools":
-		var t resource.Tool
-		if err := json.Unmarshal(payload, &t); err != nil {
-			return err
-		}
-		fmt.Printf("Name:         %s\n", t.Metadata.Name)
-		fmt.Printf("API Version:  %s\n", t.APIVersion)
-		fmt.Printf("Kind:         %s\n", t.Kind)
-		fmt.Printf("Datasource:   %s\n", t.Spec.Datasource)
-		fmt.Printf("Permission:   %s\n", t.Spec.Permission)
-		fmt.Printf("Description:  %s\n", t.Spec.Description)
-		printStatus(t.Status)
 	case "policies":
 		var p resource.Policy
 		if err := json.Unmarshal(payload, &p); err != nil {
@@ -146,6 +134,27 @@ func printDescribe(plural string, payload []byte) error {
 			fmt.Printf("    Action:   %s\n", rule.Action)
 		}
 		printStatus(p.Status)
+	case "serviceaccounts":
+		var sa resource.ServiceAccount
+		if err := json.Unmarshal(payload, &sa); err != nil {
+			return err
+		}
+		fmt.Printf("Name:            %s\n", sa.Metadata.Name)
+		fmt.Printf("API Version:     %s\n", sa.APIVersion)
+		fmt.Printf("Kind:            %s\n", sa.Kind)
+		fmt.Printf("Description:     %s\n", sa.Spec.Description)
+		printStatus(sa.Status)
+	case "policybindings":
+		var pb resource.PolicyBinding
+		if err := json.Unmarshal(payload, &pb); err != nil {
+			return err
+		}
+		fmt.Printf("Name:            %s\n", pb.Metadata.Name)
+		fmt.Printf("API Version:     %s\n", pb.APIVersion)
+		fmt.Printf("Kind:            %s\n", pb.Kind)
+		fmt.Printf("Service Account: %s\n", pb.Spec.ServiceAccount)
+		fmt.Printf("Policy:          %s\n", pb.Spec.Policy)
+		printStatus(pb.Status)
 	}
 	return nil
 }

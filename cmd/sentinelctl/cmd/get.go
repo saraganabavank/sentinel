@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/pkg/sdk"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/pkg/sdk"
 )
 
 func NewCmdGet(f *Factory) *cobra.Command {
@@ -21,7 +21,7 @@ func NewCmdGet(f *Factory) *cobra.Command {
 		Use:   "get TYPE [NAME]",
 		Short: "Display one or many Sentinel resources",
 		Long: "get TYPE lists every resource of that type; get TYPE NAME shows just one.\n" +
-			"TYPE is one of: providers, datasources, tools, policies, secrets (singular forms also work).\n" +
+			"TYPE is one of: providers, datasources, policies, secrets (singular forms also work).\n" +
 			"--watch/-w prints the current list, then keeps streaming further changes\n" +
 			"(put/delete) until interrupted — the same convention `kubectl get --watch` uses.\n" +
 			"-o/--output yaml|json prints the full resource manifest instead of a table —\n" +
@@ -146,12 +146,6 @@ func printWatchEvent(plural string, event sdk.WatchEvent, printer func(payload [
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-12s %s\n", eventType, d.Metadata.Name, d.Spec.Type, d.Status.Phase)
-	case "tools":
-		var t resource.Tool
-		if err := json.Unmarshal(event.Object, &t); err != nil {
-			return err
-		}
-		fmt.Printf("%-8s %-30s %-16s %s\n", eventType, t.Metadata.Name, t.Spec.Datasource, t.Status.Phase)
 	case "policies":
 		var p resource.Policy
 		if err := json.Unmarshal(event.Object, &p); err != nil {
@@ -170,6 +164,18 @@ func printWatchEvent(plural string, event sdk.WatchEvent, printer func(payload [
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-12s %-6d %s\n", eventType, p.Metadata.Name, p.Spec.Domain, len(p.Spec.Rules), p.Status.Phase)
+	case "serviceaccounts":
+		var sa resource.ServiceAccount
+		if err := json.Unmarshal(event.Object, &sa); err != nil {
+			return err
+		}
+		fmt.Printf("%-8s %-30s %s\n", eventType, sa.Metadata.Name, sa.Spec.Description)
+	case "policybindings":
+		var pb resource.PolicyBinding
+		if err := json.Unmarshal(event.Object, &pb); err != nil {
+			return err
+		}
+		fmt.Printf("%-8s %-30s %-20s %s\n", eventType, pb.Metadata.Name, pb.Spec.ServiceAccount, pb.Spec.Policy)
 	default:
 		fmt.Printf("%-8s %-30s\n", eventType, event.Name)
 	}
@@ -196,16 +202,6 @@ func printResourceTable(plural string, payload []byte, single bool) error {
 		tw := newTableWriter("NAME", "TYPE", "STATUS", "TOOLS", "AGE")
 		for _, d := range items {
 			tw.Row(d.Metadata.Name, d.Spec.Type, string(d.Status.Phase), fmt.Sprintf("%d", len(d.Spec.Tools)), ageString(d.Metadata.CreationTimestamp))
-		}
-		return tw.Flush()
-	case "tools":
-		items, err := decodeList[resource.Tool](payload, single)
-		if err != nil {
-			return err
-		}
-		tw := newTableWriter("NAME", "DATASOURCE", "PERMISSION", "PHASE")
-		for _, t := range items {
-			tw.Row(t.Metadata.Name, t.Spec.Datasource, t.Spec.Permission, string(t.Status.Phase))
 		}
 		return tw.Flush()
 	case "policies":
@@ -240,6 +236,30 @@ func printResourceTable(plural string, payload []byte, single bool) error {
 		tw := newTableWriter("NAME", "DOMAIN", "RULES", "PHASE", "AGE")
 		for _, p := range items {
 			tw.Row(p.Metadata.Name, p.Spec.Domain, fmt.Sprintf("%d", len(p.Spec.Rules)), string(p.Status.Phase), ageString(p.Metadata.CreationTimestamp))
+		}
+		return tw.Flush()
+	case "serviceaccounts":
+		items, err := decodeList[resource.ServiceAccount](payload, single)
+		if err != nil {
+			return err
+		}
+		tw := newTableWriter("NAME", "DESCRIPTION", "AGE")
+		for _, sa := range items {
+			description := sa.Spec.Description
+			if description == "" {
+				description = "—"
+			}
+			tw.Row(sa.Metadata.Name, description, ageString(sa.Metadata.CreationTimestamp))
+		}
+		return tw.Flush()
+	case "policybindings":
+		items, err := decodeList[resource.PolicyBinding](payload, single)
+		if err != nil {
+			return err
+		}
+		tw := newTableWriter("NAME", "SERVICEACCOUNT", "POLICY", "AGE")
+		for _, pb := range items {
+			tw.Row(pb.Metadata.Name, pb.Spec.ServiceAccount, pb.Spec.Policy, ageString(pb.Metadata.CreationTimestamp))
 		}
 		return tw.Flush()
 	}

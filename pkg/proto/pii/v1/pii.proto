@@ -6,7 +6,7 @@ syntax = "proto3";
 
 package sentinel.pii.v1;
 
-option go_package = "github.com/example/sentinel/pkg/proto/pii/v1;piiv1";
+option go_package = "github.com/saraganabavank/sentinel/pkg/proto/pii/v1;piiv1";
 
 service PIIDetector {
   // Detect asks for every occurrence of the given labels in text. An

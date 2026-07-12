@@ -1,8 +1,8 @@
-MODULE  := github.com/example/sentinel
+MODULE  := github.com/saraganabavank/sentinel
 BIN_DIR := bin
 
 .PHONY: build build-server build-ctl run-server test test-race vet fmt clean \
-	demo demo-build demo-up demo-apply demo-status demo-logs demo-down demo-ui demo-ui-token \
+	demo demo-build demo-up demo-apply demo-add-provider demo-status demo-logs demo-down demo-ui demo-ui-token \
 	demo-trace-pii demo-trace-mcp demo-trace-llm
 
 build: build-server build-ctl
@@ -66,6 +66,23 @@ demo-up: demo-build
 
 demo-apply:
 	@./hack/demo/demo.sh apply
+
+# demo-add-provider: apply one extra LLMProvider+Secret, driven entirely by
+# env vars, against an already-running `make demo-up` -- for testing
+# Sentinel against any real LLM beyond the bundled demo-llm/demo-gemini
+# ones. Required: SENTINEL_LLM_PROVIDER/MODEL/ENDPOINT/API_KEY. Optional
+# (defaults shown): SENTINEL_LLM_NAME (demo-$$SENTINEL_LLM_PROVIDER),
+# SENTINEL_LLM_METHOD (POST), SENTINEL_LLM_AUTH_TYPE (Bearer),
+# SENTINEL_LLM_AUTH_HEADER (Authorization), SENTINEL_LLM_TIMEOUT_SECONDS (60).
+# See hack/demo/demo.sh's cmd_add_provider for the full doc comment.
+#
+# Example:
+#   SENTINEL_LLM_PROVIDER=openai SENTINEL_LLM_MODEL=gpt-4o \
+#   SENTINEL_LLM_ENDPOINT=https://api.openai.com/v1/chat/completions \
+#   SENTINEL_LLM_API_KEY=sk-... \
+#   make demo-add-provider
+demo-add-provider:
+	@./hack/demo/demo.sh add-provider
 
 demo-status:
 	@./hack/demo/demo.sh status

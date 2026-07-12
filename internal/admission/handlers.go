@@ -9,10 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/masking"
-	"github.com/example/sentinel/internal/policy"
-	"github.com/example/sentinel/internal/rbac"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/masking"
+	"github.com/saraganabavank/sentinel/internal/policy"
+	"github.com/saraganabavank/sentinel/internal/rbac"
 )
 
 type AuthHandler struct {
@@ -28,6 +28,13 @@ func (h *AuthHandler) Name() string { return "authentication" }
 func (h *AuthHandler) Handle(ctx context.Context, req *Request) (*Request, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
+	}
+	if req.Identity.Subject != "" {
+		// Identity was already resolved upstream of the admission chain --
+		// e.g. HTTPServer.handleAsk deriving it from a verified mTLS client
+		// certificate (see HTTPServer.authenticate) when TLS is mandatory.
+		// There's no JWT to validate in that mode at all.
+		return req, nil
 	}
 	if h.validator == nil {
 		return nil, errors.New("validator is nil")
@@ -61,12 +68,28 @@ func NewAuthorizationHandler(authorizer rbac.Authorizer) *AuthorizationHandler {
 
 func (h *AuthorizationHandler) Name() string { return "authorization" }
 
+// roleResolver is satisfied by rbac.MemoryAuthorizer's ResolveRole -- an
+// optional capability (not part of the rbac.Authorizer interface itself,
+// to avoid forcing every Authorizer implementation to have an opinion
+// about PolicyBinding) that lets AuthorizationHandler fill in Request.Role
+// for an mTLS identity, which carries no Roles claim to read (see
+// AuthHandler.Handle's identity.Roles[0] a few lines up, the JWT-only
+// equivalent).
+type roleResolver interface {
+	ResolveRole(ctx context.Context, subject string) string
+}
+
 func (h *AuthorizationHandler) Handle(ctx context.Context, req *Request) (*Request, error) {
 	if h.authorizer == nil {
 		return nil, errors.New("authorizer is nil")
 	}
 	if err := h.authorizer.Authorize(ctx, req.Identity, "ask", "query"); err != nil {
 		return nil, err
+	}
+	if req.Role == "" {
+		if resolver, ok := h.authorizer.(roleResolver); ok {
+			req.Role = resolver.ResolveRole(ctx, req.Identity.Subject)
+		}
 	}
 	return req, nil
 }

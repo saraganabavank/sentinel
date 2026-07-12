@@ -3,7 +3,7 @@ package admission
 import (
 	"context"
 
-	"github.com/example/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/auth"
 )
 
 // Request is the admission-pipeline request envelope.

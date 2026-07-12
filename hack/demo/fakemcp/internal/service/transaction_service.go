@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/repository"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/util"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/validator"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/repository"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/util"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/validator"
 )
 
 type TransactionService struct {

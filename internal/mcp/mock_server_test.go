@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 func TestMockMCPServerDiscoverAndCall(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
 
 // resourceEndpoint binds one resource Kind ("LLMProvider") to its plural
@@ -94,20 +94,6 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 			watch:  watchClosure(store.WatchDataSources),
 		},
 		{
-			plural: "tools",
-			kind:   "Tool",
-			list:   func(ctx context.Context) (any, error) { return store.ListTools(ctx) },
-			get:    func(ctx context.Context, name string) (any, error) { return store.GetTool(ctx, name) },
-			apply: func(ctx context.Context, data []byte) (any, error) {
-				return applyResource(ctx, data, store.GetTool, store.PutTool,
-					func(o *resource.Tool) string { return o.Metadata.Name },
-					func(o *resource.Tool) *resource.Status { return &o.Status },
-					func(o *resource.Tool) *resource.ObjectMeta { return &o.Metadata })
-			},
-			delete: store.DeleteTool,
-			watch:  watchClosure(store.WatchTools),
-		},
-		{
 			plural: "policies",
 			kind:   "Policy",
 			list:   func(ctx context.Context) (any, error) { return store.ListPolicies(ctx) },
@@ -120,6 +106,58 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 			},
 			delete: store.DeletePolicy,
 			watch:  watchClosure(store.WatchPolicies),
+		},
+		{
+			plural: "serviceaccounts",
+			kind:   "ServiceAccount",
+			list:   func(ctx context.Context) (any, error) { return store.ListServiceAccounts(ctx) },
+			get:    func(ctx context.Context, name string) (any, error) { return store.GetServiceAccount(ctx, name) },
+			apply: func(ctx context.Context, data []byte) (any, error) {
+				return applyResource(ctx, data, store.GetServiceAccount, store.PutServiceAccount,
+					func(o *resource.ServiceAccount) string { return o.Metadata.Name },
+					func(o *resource.ServiceAccount) *resource.Status { return &o.Status },
+					func(o *resource.ServiceAccount) *resource.ObjectMeta { return &o.Metadata })
+			},
+			delete: store.DeleteServiceAccount,
+			watch:  watchClosure(store.WatchServiceAccounts),
+		},
+		{
+			plural: "policybindings",
+			kind:   "PolicyBinding",
+			list:   func(ctx context.Context) (any, error) { return store.ListPolicyBindings(ctx) },
+			get:    func(ctx context.Context, name string) (any, error) { return store.GetPolicyBinding(ctx, name) },
+			apply: func(ctx context.Context, data []byte) (any, error) {
+				// Reference validation has no existing precedent elsewhere in
+				// this file (applyResource itself only checks metadata.name is
+				// non-empty) -- a PolicyBinding pointing at a ServiceAccount or
+				// Policy that doesn't exist would silently grant nothing ever,
+				// so it's worth catching at apply time rather than leaving it
+				// as a binding nobody notices is dead.
+				var peek struct {
+					Spec resource.PolicyBindingSpec `yaml:"spec"`
+				}
+				if err := yaml.Unmarshal(data, &peek); err != nil {
+					return nil, fmt.Errorf("decode resource: %w", err)
+				}
+				if peek.Spec.ServiceAccount == "" {
+					return nil, errors.New("spec.serviceAccount is required")
+				}
+				if peek.Spec.Policy == "" {
+					return nil, errors.New("spec.policy is required")
+				}
+				if _, err := store.GetServiceAccount(ctx, peek.Spec.ServiceAccount); err != nil {
+					return nil, fmt.Errorf("referenced serviceAccount %q not found: %w", peek.Spec.ServiceAccount, err)
+				}
+				if _, err := store.GetPolicy(ctx, peek.Spec.Policy); err != nil {
+					return nil, fmt.Errorf("referenced policy %q not found: %w", peek.Spec.Policy, err)
+				}
+				return applyResource(ctx, data, store.GetPolicyBinding, store.PutPolicyBinding,
+					func(o *resource.PolicyBinding) string { return o.Metadata.Name },
+					func(o *resource.PolicyBinding) *resource.Status { return &o.Status },
+					func(o *resource.PolicyBinding) *resource.ObjectMeta { return &o.Metadata })
+			},
+			delete: store.DeletePolicyBinding,
+			watch:  watchClosure(store.WatchPolicyBindings),
 		},
 		{
 			plural: "piipolicies",
@@ -139,9 +177,11 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 }
 
 // newSecretApplyEndpoint is deliberately NOT part of newResourceEndpoints:
-// it's registered only into the apply Kind-dispatch map, never into the
-// GET/DELETE route loop, so there is no way to read a Secret's plaintext
-// Data back out over HTTP — only write it.
+// it's registered only into the apply Kind-dispatch map and its own
+// explicit DELETE route (see server.go) — never into the generic GET/DELETE
+// route loop newResourceEndpoints' entries share — so there is still no way
+// to read a Secret's plaintext Data back out over HTTP, only write or
+// delete it.
 func newSecretApplyEndpoint(store *storage.TypedStore) resourceEndpoint {
 	return resourceEndpoint{
 		plural: "secrets",
@@ -161,6 +201,7 @@ func newSecretApplyEndpoint(store *storage.TypedStore) resourceEndpoint {
 			redacted.Spec.Password = ""
 			return &redacted, nil
 		},
+		delete: store.DeleteSecret,
 	}
 }
 

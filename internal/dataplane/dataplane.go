@@ -3,8 +3,8 @@ package dataplane
 import (
 	"context"
 
-	"github.com/example/sentinel/internal/tokenizer"
-	"github.com/example/sentinel/internal/vault"
+	"github.com/saraganabavank/sentinel/internal/tokenizer"
+	"github.com/saraganabavank/sentinel/internal/vault"
 )
 
 // EntityExtractor tokenizes sensitive entities out of a query before it

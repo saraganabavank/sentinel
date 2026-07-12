@@ -65,7 +65,7 @@ function ConversationRow({ conversation, active, onSelect, onDelete, onRename })
   );
 }
 
-window.Sentinel.Sidebar = function Sidebar({ grouped, activeId, onSelect, onDelete, onRename, onNewChat, identity, onOpenSettings, onLogout, mobileOpen, onCloseMobile }) {
+window.Sentinel.Sidebar = function Sidebar({ grouped, activeId, onSelect, onDelete, onRename, onNewChat, identity, onOpenSettings, onOpenResources, onLogout, mobileOpen, onCloseMobile }) {
   const body = (
     <div className="w-[260px] h-full bg-[var(--sidebar-bg)] flex flex-col shrink-0">
       <div className="p-2">
@@ -121,6 +121,16 @@ window.Sentinel.Sidebar = function Sidebar({ grouped, activeId, onSelect, onDele
             ))}
           </div>
         )}
+        <button
+          onClick={onOpenResources}
+          className="w-full flex items-center justify-center gap-1.5 text-sm px-2 py-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 mb-1"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+            <ellipse cx="12" cy="5" rx="8" ry="3" stroke="currentColor" strokeWidth="2" />
+            <path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" stroke="currentColor" strokeWidth="2" />
+          </svg>
+          Resources
+        </button>
         <div className="flex gap-1">
           <button onClick={onOpenSettings} className="flex-1 flex items-center justify-center gap-1.5 text-sm px-2 py-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/5">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none">

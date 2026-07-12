@@ -10,10 +10,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/audit"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
-	"github.com/example/sentinel/internal/workqueue"
+	"github.com/saraganabavank/sentinel/internal/audit"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/workqueue"
 )
 
 // AuditController subscribes to the audit fan-out subject and persists each

@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,14 +18,14 @@ import (
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 
-	"github.com/example/sentinel/internal/admission"
-	"github.com/example/sentinel/internal/audit"
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/dataplane"
-	"github.com/example/sentinel/internal/masking"
-	"github.com/example/sentinel/internal/mcp"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/admission"
+	"github.com/saraganabavank/sentinel/internal/audit"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/dataplane"
+	"github.com/saraganabavank/sentinel/internal/masking"
+	"github.com/saraganabavank/sentinel/internal/mcp"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
 
 type Config struct {
@@ -36,6 +37,13 @@ type Config struct {
 	// GET /ui/ (see registerUIRoutes). Empty skips registering the route
 	// entirely, rather than serving an empty/missing directory.
 	UIDir string
+	// TLS, when non-nil, makes the listener require a verified client
+	// certificate on every connection (ClientAuth: RequireAndVerifyClientCert
+	// is expected to already be set on it by the caller — see
+	// internal/runtime's Build) and authenticate() derives identity from
+	// that certificate's CommonName instead of a JWT bearer token. nil
+	// (the default) leaves today's plain-HTTP/JWT behavior unchanged.
+	TLS *tls.Config
 }
 
 type Server interface {
@@ -56,6 +64,15 @@ type HTTPServer struct {
 	logger          *zap.Logger
 	mux             *http.ServeMux
 	server          *http.Server
+	// mtlsEnabled records whether cfg.TLS was set, independent of
+	// s.server.TLSConfig -- the stdlib's own Serve() mutates TLSConfig on a
+	// plain HTTP server as a side effect of its automatic HTTP/2 setup (see
+	// net/http.Server.shouldConfigureHTTP2ForServe: "if there's no
+	// TLSConfig... configure HTTP/2 (to set up s.TLSNextProto)", which
+	// populates TLSConfig with a non-nil value even though no TLS was ever
+	// requested). Checking s.server.TLSConfig != nil at request time is
+	// therefore not a reliable signal of "mTLS is enabled" -- this field is.
+	mtlsEnabled bool
 }
 
 func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.Service, auditPublisher audit.Publisher, store *storage.TypedStore, validator auth.Validator, mcpRegistry mcp.MCPRegistry, logger *zap.Logger) *HTTPServer {
@@ -93,6 +110,11 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 	// there's no way this ever accidentally starts returning Data/Token/
 	// ClientKey/Password.
 	mux.HandleFunc("GET /v1/secrets", s.handleListSecretsRedacted)
+	// DELETE reuses the same generic handler the loop below registers for
+	// every other kind (delete doesn't return a Secret's plaintext, so it
+	// doesn't need the redaction handleListSecretsRedacted/newSecretApplyEndpoint's
+	// apply case both do) — there's just no matching GET route, by design.
+	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleResourceDelete(secretEndpoint))
 	// Live MCP tool discovery across every currently-connected DataSource —
 	// see handleListMCPTools for why this isn't just the generic resource
 	// list route.
@@ -102,6 +124,7 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 		mux.HandleFunc("GET /v1/"+endpoint.plural+"/{name}", s.handleResourceGet(endpoint))
 		mux.HandleFunc("DELETE /v1/"+endpoint.plural+"/{name}", s.handleResourceDelete(endpoint))
 	}
+	s.mtlsEnabled = cfg.TLS != nil
 	s.server = &http.Server{
 		Addr:           cfg.Address,
 		Handler:        withCORS(mux),
@@ -109,6 +132,7 @@ func NewHTTPServer(cfg Config, admissionChain *admission.Chain, data *dataplane.
 		WriteTimeout:   cfg.WriteTimeout,
 		IdleTimeout:    60 * time.Second,
 		MaxHeaderBytes: 1 << 20,
+		TLSConfig:      cfg.TLS,
 	}
 	return s
 }
@@ -123,6 +147,14 @@ func (s *HTTPServer) Run(ctx context.Context) error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
+		if s.mtlsEnabled {
+			// Empty cert/key path strings are valid here: the certificate is
+			// already loaded into TLSConfig.Certificates (see
+			// internal/runtime's ensureServerCert), there's no file for
+			// ListenAndServeTLS to read from disk itself.
+			errCh <- s.server.ListenAndServeTLS("", "")
+			return
+		}
 		errCh <- s.server.ListenAndServe()
 	}()
 	select {
@@ -175,20 +207,34 @@ func (s *HTTPServer) handleAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "prompt is required", nil)
 		return
 	}
-	token := bearerToken(r.Header.Get("Authorization"))
-	if token == "" {
-		writeJSONError(w, http.StatusUnauthorized, "bearer token is required", nil)
-		return
-	}
-	admitted, err := s.admission.Handle(ctx, &admission.Request{
+	admitReq := &admission.Request{
 		ID:       uuid.NewString(),
-		Token:    token,
 		Input:    request.Prompt,
 		Provider: strings.TrimSpace(request.Provider),
 		Metadata: map[string]any{
 			"request_id": uuid.NewString(),
 		},
-	})
+	}
+	if s.mtlsEnabled {
+		// mTLS mode: identity comes from the verified client certificate,
+		// not a bearer token -- see HTTPServer.authenticate and
+		// AuthHandler.Handle's matching short-circuit.
+		identity, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		admitReq.Identity = *identity
+		admitReq.User = identity.Subject
+		admitReq.Tenant = identity.Tenant
+	} else {
+		token := bearerToken(r.Header.Get("Authorization"))
+		if token == "" {
+			writeJSONError(w, http.StatusUnauthorized, "bearer token is required", nil)
+			return
+		}
+		admitReq.Token = token
+	}
+	admitted, err := s.admission.Handle(ctx, admitReq)
 	if err != nil {
 		writeJSONError(w, http.StatusForbidden, "request rejected", err)
 		return
@@ -298,7 +344,26 @@ func stringSliceFromMetadata(metadata map[string]any, key string) []string {
 // missing or invalid. Unlike /v1/ask, these endpoints don't run the full
 // admission pipeline (no policy/rate-limit/PII concerns for resource
 // management) but still require a valid identity.
+// authenticate has two paths. When the listener requires client
+// certificates (s.mtlsEnabled — see NewHTTPServer/Config.TLS),
+// tls.RequireAndVerifyClientCert has already rejected the TLS handshake
+// itself for any connection without one, so r.TLS.PeerCertificates is
+// guaranteed non-empty here: identity comes straight from the certificate's
+// CommonName, no JWT involved at all. Otherwise, today's Bearer-JWT flow is
+// unchanged.
 func (s *HTTPServer) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Identity, bool) {
+	if s.mtlsEnabled {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+			writeJSONError(w, http.StatusUnauthorized, "client certificate is required", nil)
+			return nil, false
+		}
+		cn := r.TLS.PeerCertificates[0].Subject.CommonName
+		if cn == "" {
+			writeJSONError(w, http.StatusUnauthorized, "client certificate has no CommonName", nil)
+			return nil, false
+		}
+		return &auth.Identity{Subject: cn, Tenant: "default"}, true
+	}
 	token := bearerToken(r.Header.Get("Authorization"))
 	if token == "" {
 		writeJSONError(w, http.StatusUnauthorized, "bearer token is required", nil)

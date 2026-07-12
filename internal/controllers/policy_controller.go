@@ -6,11 +6,11 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/informer"
-	"github.com/example/sentinel/internal/policy"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
-	"github.com/example/sentinel/internal/workqueue"
+	"github.com/saraganabavank/sentinel/internal/informer"
+	"github.com/saraganabavank/sentinel/internal/policy"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/workqueue"
 )
 
 // PolicyReloader is satisfied by policy.MemoryEngine: it lets PolicyController

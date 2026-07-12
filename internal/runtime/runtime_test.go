@@ -10,16 +10,28 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/config"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/config"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
+
+// testConfig returns config.Default() with embedded etcd turned back off:
+// config.Default() enables it (see loader.go) so a production sentinel-server
+// persists out of the box, but unit tests should stay on the fast,
+// hermetic, side-effect-free MemoryClient — a real embedded etcd is already
+// exercised for real in internal/storage/embed_test.go, on non-default
+// ports so it can't collide with a developer's own etcd.
+func testConfig() config.Config {
+	cfg := config.Default()
+	cfg.Etcd.Embedded = false
+	return cfg
+}
 
 func TestAskFlow(t *testing.T) {
 	ctx := context.Background()
-	app, err := Build(ctx, config.Default())
+	app, err := Build(ctx, testConfig())
 	if err != nil {
 		t.Fatalf("build app: %v", err)
 	}

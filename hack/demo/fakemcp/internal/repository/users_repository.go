@@ -8,7 +8,7 @@ package repository
 import (
 	"strings"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
 )
 
 // SearchUsersCriteria is search_user's fully-parsed argument set. Every

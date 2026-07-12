@@ -17,17 +17,18 @@ import (
 var resourceAliases = map[string]string{
 	"provider": "providers", "providers": "providers", "llmprovider": "providers",
 	"datasource": "datasources", "datasources": "datasources",
-	"tool": "tools", "tools": "tools",
 	"policy": "policies", "policies": "policies",
 	"secret": "secrets", "secrets": "secrets",
 	"piipolicy": "piipolicies", "piipolicies": "piipolicies",
+	"serviceaccount": "serviceaccounts", "serviceaccounts": "serviceaccounts",
+	"policybinding": "policybindings", "policybindings": "policybindings",
 }
 
 func normalizeResourceType(raw string) (string, error) {
 	if plural, ok := resourceAliases[strings.ToLower(strings.TrimSpace(raw))]; ok {
 		return plural, nil
 	}
-	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|tools|policies|secrets|piipolicies)", raw)
+	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|policies|secrets|piipolicies|serviceaccounts|policybindings)", raw)
 }
 
 // printResourceYAML and printResourceJSON back `get -o yaml`/`-o json`.

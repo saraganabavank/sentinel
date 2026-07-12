@@ -21,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 // mcpProtocolVersion is the protocol version HTTPClient advertises during

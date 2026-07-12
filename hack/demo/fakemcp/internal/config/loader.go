@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
 )
 
 // LoadUsers reads and decodes dir/users.json once. Called exactly once at

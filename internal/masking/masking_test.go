@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/pii"
 )
 
 func TestMaskTextRedactsSSN(t *testing.T) {

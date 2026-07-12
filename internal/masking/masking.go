@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/example/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/pii"
 )
 
 type Rule struct {

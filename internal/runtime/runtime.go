@@ -3,32 +3,46 @@ package runtime
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"go.etcd.io/etcd/server/v3/embed"
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/admission"
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/internal/audit"
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/cache"
-	"github.com/example/sentinel/internal/classifier"
-	"github.com/example/sentinel/internal/config"
-	"github.com/example/sentinel/internal/controllers"
-	"github.com/example/sentinel/internal/dataplane"
-	"github.com/example/sentinel/internal/llm"
-	"github.com/example/sentinel/internal/masking"
-	"github.com/example/sentinel/internal/mcp"
-	"github.com/example/sentinel/internal/pii"
-	"github.com/example/sentinel/internal/policy"
-	"github.com/example/sentinel/internal/rbac"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
-	"github.com/example/sentinel/internal/tokenizer"
-	"github.com/example/sentinel/internal/tools"
+	"github.com/saraganabavank/sentinel/internal/admission"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/internal/audit"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/cache"
+	"github.com/saraganabavank/sentinel/internal/classifier"
+	"github.com/saraganabavank/sentinel/internal/config"
+	"github.com/saraganabavank/sentinel/internal/controllers"
+	"github.com/saraganabavank/sentinel/internal/dataplane"
+	"github.com/saraganabavank/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/masking"
+	"github.com/saraganabavank/sentinel/internal/mcp"
+	"github.com/saraganabavank/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/pki"
+	"github.com/saraganabavank/sentinel/internal/policy"
+	"github.com/saraganabavank/sentinel/internal/rbac"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/tokenizer"
+	"github.com/saraganabavank/sentinel/internal/tools"
 )
+
+// serverCertValidity is shorter than a CA's (see internal/pki's
+// caValidity): a listener cert is cheap to regenerate (just delete
+// server.crt/server.key under tls.ca-dir and restart), unlike rotating the
+// CA itself, which requires re-issuing every client certificate that trusts it.
+const serverCertValidity = 2 * 365 * 24 * time.Hour
 
 // localProviderName is a synthetic, always-available planner fallback used
 // only when a request doesn't select a provider (e.g. a direct API caller,
@@ -51,6 +65,18 @@ type App struct {
 	// its gRPC connection, the same "check if this thing knows how to close
 	// itself" pattern already used for Storage below.
 	MLDetector pii.MLDetector
+	// EmbeddedEtcd is non-nil only when cfg.Etcd.Embedded is set — the
+	// in-process etcd server backing Storage in that mode (see
+	// storage.StartEmbedded). Held here so Close can shut it down after
+	// the client connection to it (Storage) is closed first.
+	EmbeddedEtcd *embed.Etcd
+	// CACertPEM/CAKeyPEM are non-nil only when cfg.TLS.Enabled -- the same
+	// CA material the server's own listener certificate was signed with
+	// (see ensureCA), exposed so main.go's writeClientConfig can sign a
+	// bootstrap admin client certificate with pki.SignCert. Never written
+	// anywhere by this package other than tls.ca-dir/ca.key on disk.
+	CACertPEM []byte
+	CAKeyPEM  []byte
 
 	stopBackground context.CancelFunc
 }
@@ -63,10 +89,55 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// The controller manager goroutine and the embedded-etcd backup loop
+	// below both need a lifetime tied to the App, not to whatever context
+	// the caller passed in (main.go passes a signal-aware context, but
+	// e.g. tests pass context.Background()) — created here, up front, so
+	// Close() can cancel it regardless of which of those two ever actually
+	// gets started.
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	var embeddedEtcd *embed.Etcd
+	// ok flips true only at the very end, right before the successful
+	// return -- every other return in this function is an error path, and
+	// this defer makes sure none of them leaks the background context or
+	// the embedded etcd server (started, potentially, several steps before
+	// Build can actually fail later on for an unrelated reason).
+	ok := false
+	defer func() {
+		if ok {
+			return
+		}
+		stopBackground()
+		if embeddedEtcd != nil {
+			embeddedEtcd.Close()
+		}
+	}()
+
+	endpoints := append([]string(nil), cfg.Etcd.Endpoints...)
+	if cfg.Etcd.Embedded {
+		// A real etcd server running in-process (go.etcd.io/etcd/server/v3/
+		// embed) — the same "no external etcd required" approach k3s uses.
+		// Its client URL is what the storage.EtcdClient built below
+		// connects to, exactly as if it were an external cluster: nothing
+		// downstream of storageClient needs to know or care that it's
+		// embedded.
+		e, err := storage.StartEmbedded(ctx, storage.EmbeddedOptions{
+			DataDir:   cfg.Etcd.DataDir,
+			ClientURL: cfg.Etcd.ClientURL,
+			PeerURL:   cfg.Etcd.PeerURL,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("start embedded etcd: %w", err)
+		}
+		embeddedEtcd = e
+		endpoints = []string{cfg.Etcd.ClientURL}
+	}
+
 	var storageClient storage.Client = storage.NewMemoryClient()
-	if len(cfg.Etcd.Endpoints) > 0 {
+	if len(endpoints) > 0 {
 		etcdClient, err := storage.NewEtcdClient(ctx, storage.EtcdOptions{
-			Endpoints:   append([]string(nil), cfg.Etcd.Endpoints...),
+			Endpoints:   endpoints,
 			Username:    cfg.Etcd.Username,
 			Password:    cfg.Etcd.Password,
 			DialTimeout: time.Duration(cfg.Etcd.DialTimeoutSeconds) * time.Second,
@@ -76,6 +147,21 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 			return nil, err
 		}
 		storageClient = etcdClient
+		// Snapshot backups run against whichever etcd Endpoints ends up
+		// pointing at (embedded or external) — see storage.BackupManager's
+		// doc comment for why this mirrors `etcdctl snapshot save` rather
+		// than being embedded-only. Disabled (BackupDir empty) by default.
+		if cfg.Etcd.BackupDir != "" {
+			backups := storage.NewBackupManager(
+				etcdClient,
+				cfg.Etcd.BackupDir,
+				time.Duration(cfg.Etcd.BackupIntervalSeconds)*time.Second,
+				cfg.Etcd.BackupRetain,
+			).WithErrorHandler(func(err error) {
+				logger.Error("etcd snapshot backup failed", zap.Error(err))
+			})
+			go backups.Run(backgroundCtx)
+		}
 	}
 	typedStore := storage.NewTypedStore(storageClient)
 
@@ -97,7 +183,7 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	// policies` instead of being an invisible Go-literal.
 	masker := masking.DefaultEngine()
 	policyEngine := policy.NewMemoryEngine(defaultPolicies)
-	authorizer := rbac.NewMemoryAuthorizer([]string{"support", "auditor"})
+	authorizer := rbac.NewMemoryAuthorizer(typedStore, []string{"support", "auditor"})
 	if err := seedDefaultPolicies(ctx, typedStore, defaultPolicies); err != nil {
 		return nil, err
 	}
@@ -124,7 +210,6 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 		CheckedAt: time.Now().UTC(),
 	})
 	datasourceCache := cache.NewDatasourceCache()
-	toolCache := cache.NewToolCache()
 	mcpRegistry := mcp.NewRegistry()
 
 	promptBuilder := dataplane.NewDefaultPromptBuilder(masker)
@@ -187,13 +272,41 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	}
 	auditBus := audit.NewBus(sinks...)
 
-	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir}, admissionChain, dataService, auditBus, typedStore, jwtManager, mcpRegistry, logger)
+	var tlsConfig *tls.Config
+	var caCertPEM, caKeyPEM []byte
+	if cfg.TLS.Enabled {
+		caCertPEM, caKeyPEM, err = ensureCA(cfg.TLS.CADir)
+		if err != nil {
+			return nil, fmt.Errorf("prepare TLS CA: %w", err)
+		}
+		host, _, splitErr := net.SplitHostPort(cfg.Server.Address)
+		if splitErr != nil {
+			host = cfg.Server.Address
+		}
+		serverCert, err := ensureServerCert(cfg.TLS.CADir, caCertPEM, caKeyPEM, host)
+		if err != nil {
+			return nil, fmt.Errorf("prepare TLS server certificate: %w", err)
+		}
+		caPool := x509.NewCertPool()
+		if !caPool.AppendCertsFromPEM(caCertPEM) {
+			return nil, errors.New("parse TLS CA certificate for client trust pool")
+		}
+		// RequireAndVerifyClientCert is mandatory by design (per the mTLS
+		// decision this implements) -- there is no bearer-token fallback
+		// once tls.enabled is set. See internal/apiserver's authenticate().
+		tlsConfig = &tls.Config{
+			Certificates: []tls.Certificate{serverCert},
+			ClientAuth:   tls.RequireAndVerifyClientCert,
+			ClientCAs:    caPool,
+		}
+	}
+
+	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir, TLS: tlsConfig}, admissionChain, dataService, auditBus, typedStore, jwtManager, mcpRegistry, logger)
 
 	manager := controllers.NewManager(controllers.ManagerOptions{
 		Store:           typedStore,
 		ProviderCache:   providerCache,
 		DatasourceCache: datasourceCache,
-		ToolCache:       toolCache,
 		MCPRegistry:     mcpRegistry,
 		PolicyEngine:    policyEngine,
 		Authorizer:      authorizer,
@@ -204,15 +317,16 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	})
 	// The manager's lifetime is owned by the App, not by whatever context
 	// the caller passed into Build (main.go passes a signal-aware context,
-	// but e.g. tests pass context.Background()); Close() cancels this
-	// explicitly so the controllers' goroutines never outlive the App.
-	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	// but e.g. tests pass context.Background()); Close() cancels
+	// backgroundCtx (created up front, alongside embedded etcd/backups
+	// above) explicitly so the controllers' goroutines never outlive the App.
 	go func() {
 		if err := manager.Run(backgroundCtx); err != nil && logger != nil {
 			logger.Error("controller manager stopped with error", zap.Error(err))
 		}
 	}()
 
+	ok = true
 	return &App{
 		Server:         server,
 		Manager:        manager,
@@ -223,8 +337,73 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 		Config:         cfg,
 		NATSConn:       natsConn,
 		MLDetector:     mlDetector,
+		EmbeddedEtcd:   embeddedEtcd,
+		CACertPEM:      caCertPEM,
+		CAKeyPEM:       caKeyPEM,
 		stopBackground: stopBackground,
 	}, nil
+}
+
+// ensureCA loads the CA cert/key from dir, generating and persisting a new
+// self-signed CA there (via pki.GenerateCA) if either file is missing --
+// the CA has to be created once, unlike e.g. the embedded etcd data dir,
+// which etcd itself populates on first run.
+func ensureCA(dir string) (certPEM, keyPEM []byte, err error) {
+	certPath := filepath.Join(dir, "ca.crt")
+	keyPath := filepath.Join(dir, "ca.key")
+	if existingCert, certErr := os.ReadFile(certPath); certErr == nil {
+		if existingKey, keyErr := os.ReadFile(keyPath); keyErr == nil {
+			return existingCert, existingKey, nil
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create tls.ca-dir %q: %w", dir, err)
+	}
+	certPEM, keyPEM, err = pki.GenerateCA()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return nil, nil, fmt.Errorf("write %s: %w", certPath, err)
+	}
+	// 0o600: this is the CA's own private key -- anyone who can read it can
+	// mint a certificate for any identity (see cmd/sentinelctl's
+	// `serviceaccounts issue-credential`, which needs exactly this file).
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return nil, nil, fmt.Errorf("write %s: %w", keyPath, err)
+	}
+	return certPEM, keyPEM, nil
+}
+
+// ensureServerCert loads (or generates and persists, signed by the CA) the
+// server's own TLS listener certificate -- the one presented to every
+// connecting client during the TLS handshake, distinct from the client
+// certificates ServiceAccounts authenticate with.
+func ensureServerCert(dir string, caCertPEM, caKeyPEM []byte, host string) (tls.Certificate, error) {
+	certPath := filepath.Join(dir, "server.crt")
+	keyPath := filepath.Join(dir, "server.key")
+	if certPEM, certErr := os.ReadFile(certPath); certErr == nil {
+		if keyPEM, keyErr := os.ReadFile(keyPath); keyErr == nil {
+			if cert, err := tls.X509KeyPair(certPEM, keyPEM); err == nil {
+				return cert, nil
+			}
+		}
+	}
+	sans := []string{"localhost", "127.0.0.1"}
+	if host != "" {
+		sans = append(sans, host)
+	}
+	certPEM, keyPEM, err := pki.SignCert(caCertPEM, caKeyPEM, "sentinel-server", serverCertValidity, x509.ExtKeyUsageServerAuth, sans...)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return tls.Certificate{}, fmt.Errorf("write %s: %w", certPath, err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return tls.Certificate{}, fmt.Errorf("write %s: %w", keyPath, err)
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
 // seedDefaultPolicies writes the default policy set to etcd if a policy of
@@ -281,6 +460,12 @@ func (a *App) Close(ctx context.Context) error {
 	}
 	if closer, ok := a.Storage.(interface{ Close() error }); ok {
 		_ = closer.Close()
+	}
+	// Stopped only after the client connection above (a.Storage) is
+	// closed, so the embedded server isn't torn down out from under a
+	// live in-process client.
+	if a.EmbeddedEtcd != nil {
+		a.EmbeddedEtcd.Close()
 	}
 	if a.Logger != nil {
 		_ = a.Logger.Sync()

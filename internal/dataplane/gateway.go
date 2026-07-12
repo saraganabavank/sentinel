@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/example/sentinel/internal/tracelog"
-	"github.com/example/sentinel/internal/vault"
+	"github.com/saraganabavank/sentinel/internal/tracelog"
+	"github.com/saraganabavank/sentinel/internal/vault"
 )
 
 // SentinelMCPServer is the in-process (not a network service) component

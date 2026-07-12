@@ -3,7 +3,7 @@ package mcp
 import (
 	"testing"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 func TestRegistryRegisterGetRemove(t *testing.T) {

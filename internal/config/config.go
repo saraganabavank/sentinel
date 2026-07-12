@@ -30,6 +30,27 @@ type EtcdConfig struct {
 	Username           string
 	Password           string
 	DialTimeoutSeconds int
+	// Embedded, DataDir, ClientURL, PeerURL configure sentinel-server's own
+	// in-process etcd server (go.etcd.io/etcd/server/v3/embed) -- the same
+	// approach k3s uses for its "no external etcd required" mode. When
+	// Embedded is true, Endpoints above is overwritten at startup with
+	// ClientURL once the embedded server is ready (see
+	// runtime.Build/storage.StartEmbedded), so the rest of the storage
+	// layer treats it exactly like any other etcd cluster.
+	Embedded  bool
+	DataDir   string
+	ClientURL string
+	PeerURL   string
+	// BackupDir/BackupIntervalSeconds/BackupRetain configure periodic
+	// snapshotting of whichever etcd Endpoints ends up pointing at
+	// (embedded or external) -- see storage.BackupManager. This mirrors
+	// what `etcdctl snapshot save` does under the hood (both call etcd's
+	// same Maintenance.Snapshot API); Kubernetes/kubeadm doesn't automate
+	// this step itself, operators are expected to cron it, which is what
+	// BackupManager does in-process instead. Empty BackupDir disables it.
+	BackupDir             string
+	BackupIntervalSeconds int
+	BackupRetain          int
 }
 
 type NATSConfig struct {
@@ -66,10 +87,17 @@ type RateLimitConfig struct {
 	Burst             int
 }
 
+// TLSConfig turns on mandatory mTLS: when Enabled, sentinel-server generates
+// (or loads, if already present) a self-signed CA and its own listener
+// certificate under CADir, requires every client to present a certificate
+// signed by that CA, and derives identity from the certificate's
+// CommonName instead of a JWT bearer token — see internal/pki and
+// internal/apiserver's authenticate(). Off by default: every existing
+// plain-HTTP/JWT deployment (including hack/demo/demo.sh) is unaffected
+// unless this is explicitly turned on.
 type TLSConfig struct {
 	Enabled bool
-	CertRef string
-	KeyRef  string
+	CADir   string
 }
 
 type PIIConfig struct {

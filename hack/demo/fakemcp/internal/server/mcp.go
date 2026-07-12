@@ -7,8 +7,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/service"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/tools"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/service"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/tools"
 )
 
 const (

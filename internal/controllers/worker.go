@@ -6,7 +6,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/workqueue"
+	"github.com/saraganabavank/sentinel/internal/workqueue"
 )
 
 // runWorkers starts n goroutines pulling from queue and calling reconcile for

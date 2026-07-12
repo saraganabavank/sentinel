@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 func TestHTTPClientDiscover(t *testing.T) {

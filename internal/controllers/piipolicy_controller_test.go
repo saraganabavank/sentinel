@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/sentinel/internal/pii"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
 
 func TestPIIPolicyControllerReconcilesValidRules(t *testing.T) {

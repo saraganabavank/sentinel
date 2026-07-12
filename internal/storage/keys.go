@@ -6,15 +6,14 @@ import "strings"
 const PrefixSentinel = "/sentinel"
 
 const (
-	UsersPrefix       = PrefixSentinel + "/users"
-	RolesPrefix       = PrefixSentinel + "/roles"
-	PoliciesPrefix    = PrefixSentinel + "/policies"
-	ProvidersPrefix   = PrefixSentinel + "/providers"
-	DatasourcesPrefix = PrefixSentinel + "/datasources"
-	ToolsPrefix       = PrefixSentinel + "/tools"
-	SecretsPrefix     = PrefixSentinel + "/secrets"
-	AuditPrefix       = PrefixSentinel + "/audit"
-	PIIPoliciesPrefix = PrefixSentinel + "/piipolicies"
+	ServiceAccountsPrefix = PrefixSentinel + "/serviceaccounts"
+	PoliciesPrefix        = PrefixSentinel + "/policies"
+	PolicyBindingsPrefix  = PrefixSentinel + "/policybindings"
+	ProvidersPrefix       = PrefixSentinel + "/providers"
+	DatasourcesPrefix     = PrefixSentinel + "/datasources"
+	SecretsPrefix         = PrefixSentinel + "/secrets"
+	AuditPrefix           = PrefixSentinel + "/audit"
+	PIIPoliciesPrefix     = PrefixSentinel + "/piipolicies"
 )
 
 func join(prefix string, parts ...string) string {
@@ -30,14 +29,13 @@ func join(prefix string, parts ...string) string {
 	return strings.Join(segments, "/")
 }
 
-func UserKey(name string) string       { return join(UsersPrefix, name) }
-func RoleKey(name string) string       { return join(RolesPrefix, name) }
-func PolicyKey(name string) string     { return join(PoliciesPrefix, name) }
-func ProviderKey(name string) string   { return join(ProvidersPrefix, name) }
-func DatasourceKey(name string) string { return join(DatasourcesPrefix, name) }
-func ToolKey(name string) string       { return join(ToolsPrefix, name) }
-func SecretKey(name string) string     { return join(SecretsPrefix, name) }
-func PIIPolicyKey(name string) string  { return join(PIIPoliciesPrefix, name) }
+func ServiceAccountKey(name string) string { return join(ServiceAccountsPrefix, name) }
+func PolicyKey(name string) string         { return join(PoliciesPrefix, name) }
+func PolicyBindingKey(name string) string  { return join(PolicyBindingsPrefix, name) }
+func ProviderKey(name string) string       { return join(ProvidersPrefix, name) }
+func DatasourceKey(name string) string     { return join(DatasourcesPrefix, name) }
+func SecretKey(name string) string         { return join(SecretsPrefix, name) }
+func PIIPolicyKey(name string) string      { return join(PIIPoliciesPrefix, name) }
 func AuditKey(tenant, date, timestamp, id string) string {
 	return join(AuditPrefix, tenant, date, timestamp, id)
 }

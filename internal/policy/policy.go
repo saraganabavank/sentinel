@@ -77,6 +77,19 @@ func (e *MemoryEngine) Evaluate(ctx context.Context, role string, datasource str
 	if role == "auditor" {
 		return &Decision{Allowed: true, Reason: "auditor role bypass"}, nil
 	}
+	// admin is a full-access bypass, the same shape as auditor's above --
+	// still requires a Policy resource with role: admin to exist (the `ok`
+	// check above already gates that), so it's revocable/auditable like any
+	// other role: delete the PolicyBinding pointing at it (or the Policy
+	// itself) and this bypass stops applying, same live-lookup guarantee as
+	// every other role (see rbac.MemoryAuthorizer). This is the only
+	// practical way to grant "every datasource, every tool" here --
+	// AllowedDataSources matches by exact datasource name (see the loop
+	// below), so no static Policy document can enumerate datasources that
+	// don't exist yet.
+	if role == "admin" {
+		return &Decision{Allowed: true, Reason: "admin role bypass"}, nil
+	}
 	if tool == "" || strings.EqualFold(tool, "ask") || strings.EqualFold(tool, "query") {
 		return &Decision{Allowed: true, Reason: "admission allowed"}, nil
 	}

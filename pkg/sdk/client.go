@@ -5,6 +5,7 @@ package sdk
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,6 +57,24 @@ func NewHTTPClient(baseURL, token string) *HTTPClient {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   strings.TrimSpace(token),
 		http:    &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// NewHTTPClientWithTLS is NewHTTPClient's mTLS sibling: no bearer token is
+// ever sent (every request path below already skips the Authorization
+// header when c.token is empty) -- identity instead comes from
+// tlsConfig.Certificates during the TLS handshake itself, read back by the
+// server as auth.Identity.Subject (see internal/apiserver's authenticate()).
+// Callers build tlsConfig from clientconfig.Resolved's
+// CertificateAuthorityData/ClientCertificateData/ClientKeyData (see
+// cmd/sentinelctl/cmd/cmd.go).
+func NewHTTPClientWithTLS(baseURL string, tlsConfig *tls.Config) *HTTPClient {
+	return &HTTPClient{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		http: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: tlsConfig},
+		},
 	}
 }
 

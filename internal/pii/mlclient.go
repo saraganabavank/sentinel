@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	piiv1 "github.com/example/sentinel/pkg/proto/pii/v1"
+	piiv1 "github.com/saraganabavank/sentinel/pkg/proto/pii/v1"
 )
 
 // MLEntity is one hit returned by an MLDetector: Start/End are byte offsets

@@ -1,6 +1,6 @@
 package mcp
 
-import "github.com/example/sentinel/internal/resource"
+import "github.com/saraganabavank/sentinel/internal/resource"
 
 // SSEClient exists to satisfy DataSourceTransportSSE, but the spec that
 // requested it didn't define an SSE wire format for MCP beyond "useful for

@@ -1,6 +1,6 @@
 package controllers
 
-import "github.com/example/sentinel/internal/resource"
+import "github.com/saraganabavank/sentinel/internal/resource"
 
 func conditionStatusFor(phase resource.Phase) resource.ConditionStatus {
 	if phase == resource.PhaseReady {

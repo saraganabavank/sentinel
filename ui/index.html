@@ -37,6 +37,13 @@
 <script src="https://unpkg.com/katex@0.16.9/dist/katex.min.js"></script>
 <link rel="stylesheet" href="https://unpkg.com/katex@0.16.9/dist/katex.min.css" />
 
+<!-- js-yaml: exposes window.jsyaml, used only by ResourceFormModal's live
+     YAML preview panel. The plain JSON resource editor (ResourceEditorModal)
+     doesn't need this -- POST /v1/apply already accepts JSON directly, this
+     is purely for rendering the human-readable equivalent as you fill in
+     the form, the same "CDN global, no npm" approach as every library above. -->
+<script src="https://unpkg.com/js-yaml@4.1.0/dist/js-yaml.min.js"></script>
+
 <style>
   :root,
   html[data-theme="dark"] {
@@ -104,10 +111,15 @@
       "utils/markdown.js",
       "hooks/useAuth.js",
       "hooks/useSentinelAPI.js",
+      "hooks/useResources.js",
       "hooks/useProviders.js",
       "hooks/useConversations.js",
       "components/ProviderBadge.jsx",
       "components/LoginScreen.jsx",
+      "components/ResourceEditorModal.jsx",
+      "components/SecretFieldsEditor.jsx",
+      "components/ResourceFormModal.jsx",
+      "components/ResourcesView.jsx",
       "components/renderers/TableRenderer.jsx",
       "components/renderers/MathBlock.jsx",
       "components/renderers/CodeBlock.jsx",
@@ -125,7 +137,14 @@
       "app.jsx",
     ];
     for (const file of files) {
-      const source = await fetch(file).then((r) => r.text());
+      // cache: "no-store" bypasses the browser's HTTP cache entirely at the
+      // fetch API level -- a second, independent layer on top of the
+      // server's own Cache-Control: no-cache (internal/apiserver/ui.go),
+      // for the same "no build step, so a stale cached .js/.jsx file can
+      // silently keep running after a real fix" reason. Neither helps a
+      // tab that's never actually reloaded since the fix landed -- only a
+      // real reload re-runs loadUI() at all.
+      const source = await fetch(file, { cache: "no-store" }).then((r) => r.text());
       const { code } = Babel.transform(source, {
         filename: file,
         presets: [["react", { runtime: "classic" }]],

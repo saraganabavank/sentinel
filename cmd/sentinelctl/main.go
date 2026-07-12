@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/example/sentinel/cmd/sentinelctl/cmd"
+	"github.com/saraganabavank/sentinel/cmd/sentinelctl/cmd"
 )
 
 func main() {

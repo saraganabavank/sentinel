@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/config"
-	"github.com/example/sentinel/internal/mcp"
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/mcp"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 // newScriptedLLMServer is a fake OpenAI-compatible endpoint that scripts its
@@ -157,7 +156,7 @@ func newMCPTestEnv(t *testing.T) *mcpTestEnv {
 func buildMCPTestEnv(t *testing.T, llmServer *httptest.Server) *mcpTestEnv {
 	t.Helper()
 	ctx := context.Background()
-	app, err := Build(ctx, config.Default())
+	app, err := Build(ctx, testConfig())
 	if err != nil {
 		t.Fatalf("build app: %v", err)
 	}

@@ -41,23 +41,38 @@ type NamedCluster struct {
 
 type Cluster struct {
 	Server string `yaml:"server"`
+	// CertificateAuthorityData is base64-encoded PEM (same convention and
+	// field name as a real kubeconfig's certificate-authority-data) — the
+	// self-signed CA sentinel-server's mTLS listener cert was signed with
+	// (see internal/pki, internal/runtime's ensureCA). Only set when the
+	// cluster's server requires mTLS; a plain-HTTP/JWT cluster leaves it empty.
+	CertificateAuthorityData string `yaml:"certificate-authority-data,omitempty"`
 }
 
 type NamedUser struct {
 	Name string `yaml:"name"`
-	User User    `yaml:"user"`
+	User User   `yaml:"user"`
 }
 
-// User holds the bearer token sentinelctl authenticates with, plus a cache
-// of the identity claims it carries (subject/tenant/roles) purely so
-// `sentinelctl config view` and `login` can display them without a round
-// trip to /v1/whoami. Nothing re-derives authorization from these three —
-// the token itself is what the server validates.
+// User holds either a bearer token or an mTLS client certificate —
+// whichever the cluster this user is used with requires — plus a cache of
+// the identity claims a bearer token carries (subject/tenant/roles) purely
+// so `sentinelctl config view`/`login` can display them without a round
+// trip to /v1/whoami. Nothing re-derives authorization from these — the
+// token or certificate itself is what the server validates.
 type User struct {
-	Token   string   `yaml:"token"`
+	Token   string   `yaml:"token,omitempty"`
 	Subject string   `yaml:"subject,omitempty"`
 	Tenant  string   `yaml:"tenant,omitempty"`
 	Roles   []string `yaml:"roles,omitempty"`
+	// ClientCertificateData/ClientKeyData are base64-encoded PEM (same
+	// convention and field names as a real kubeconfig's
+	// client-certificate-data/client-key-data) — set instead of Token when
+	// this user authenticates via mTLS (see cmd/sentinelctl's
+	// `serviceaccounts issue-credential`). The certificate's CommonName is
+	// what the server reads back as this identity's Subject.
+	ClientCertificateData string `yaml:"client-certificate-data,omitempty"`
+	ClientKeyData         string `yaml:"client-key-data,omitempty"`
 }
 
 type NamedContext struct {
@@ -85,6 +100,13 @@ type Resolved struct {
 	Tenant      string
 	Roles       []string
 	Provider    string
+	// CertificateAuthorityData/ClientCertificateData/ClientKeyData are the
+	// same base64-encoded PEM fields as Cluster/User above, flattened the
+	// same way Token already is -- see sdk.NewHTTPClientWithTLS, which
+	// decodes these into a *tls.Config for the mTLS case.
+	CertificateAuthorityData string
+	ClientCertificateData    string
+	ClientKeyData            string
 }
 
 // DefaultPath returns $SENTINELCONFIG if set, otherwise ~/.sentinel/config.yaml
@@ -187,13 +209,16 @@ func (c *Config) Resolve(contextName string) (*Resolved, error) {
 		return nil, fmt.Errorf("user %q (used by context %q) not found in sentinelconfig", ctx.User, contextName)
 	}
 	return &Resolved{
-		ContextName: contextName,
-		Server:      cluster.Server,
-		Token:       user.Token,
-		Subject:     user.Subject,
-		Tenant:      user.Tenant,
-		Roles:       user.Roles,
-		Provider:    ctx.Provider,
+		ContextName:              contextName,
+		Server:                   cluster.Server,
+		Token:                    user.Token,
+		Subject:                  user.Subject,
+		Tenant:                   user.Tenant,
+		Roles:                    user.Roles,
+		Provider:                 ctx.Provider,
+		CertificateAuthorityData: cluster.CertificateAuthorityData,
+		ClientCertificateData:    user.ClientCertificateData,
+		ClientKeyData:            user.ClientKeyData,
 	}, nil
 }
 

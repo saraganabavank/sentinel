@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 type WatchEvent[T any] struct {
@@ -23,36 +23,44 @@ func NewTypedStore(client Client) *TypedStore {
 	return &TypedStore{client: client}
 }
 
-func (s *TypedStore) GetUser(ctx context.Context, name string) (*resource.User, error) {
-	return getTyped[resource.User](ctx, s.client, UserKey(name))
+func (s *TypedStore) GetServiceAccount(ctx context.Context, name string) (*resource.ServiceAccount, error) {
+	return getTyped[resource.ServiceAccount](ctx, s.client, ServiceAccountKey(name))
 }
 
-func (s *TypedStore) PutUser(ctx context.Context, obj *resource.User) error {
-	return putTyped(ctx, s.client, UserKey(obj.Metadata.Name), obj)
+func (s *TypedStore) PutServiceAccount(ctx context.Context, obj *resource.ServiceAccount) error {
+	return putTyped(ctx, s.client, ServiceAccountKey(obj.Metadata.Name), obj)
 }
 
-func (s *TypedStore) DeleteUser(ctx context.Context, name string) error {
-	return s.client.Delete(ctx, UserKey(name))
+func (s *TypedStore) DeleteServiceAccount(ctx context.Context, name string) error {
+	return s.client.Delete(ctx, ServiceAccountKey(name))
 }
 
-func (s *TypedStore) WatchUsers(ctx context.Context) (<-chan WatchEvent[resource.User], error) {
-	return watchTyped[resource.User](ctx, s.client, UsersPrefix)
+func (s *TypedStore) WatchServiceAccounts(ctx context.Context) (<-chan WatchEvent[resource.ServiceAccount], error) {
+	return watchTyped[resource.ServiceAccount](ctx, s.client, ServiceAccountsPrefix)
 }
 
-func (s *TypedStore) GetRole(ctx context.Context, name string) (*resource.Role, error) {
-	return getTyped[resource.Role](ctx, s.client, RoleKey(name))
+func (s *TypedStore) ListServiceAccounts(ctx context.Context) ([]*resource.ServiceAccount, error) {
+	return listTyped[resource.ServiceAccount](ctx, s.client, ServiceAccountsPrefix)
 }
 
-func (s *TypedStore) PutRole(ctx context.Context, obj *resource.Role) error {
-	return putTyped(ctx, s.client, RoleKey(obj.Metadata.Name), obj)
+func (s *TypedStore) GetPolicyBinding(ctx context.Context, name string) (*resource.PolicyBinding, error) {
+	return getTyped[resource.PolicyBinding](ctx, s.client, PolicyBindingKey(name))
 }
 
-func (s *TypedStore) DeleteRole(ctx context.Context, name string) error {
-	return s.client.Delete(ctx, RoleKey(name))
+func (s *TypedStore) PutPolicyBinding(ctx context.Context, obj *resource.PolicyBinding) error {
+	return putTyped(ctx, s.client, PolicyBindingKey(obj.Metadata.Name), obj)
 }
 
-func (s *TypedStore) WatchRoles(ctx context.Context) (<-chan WatchEvent[resource.Role], error) {
-	return watchTyped[resource.Role](ctx, s.client, RolesPrefix)
+func (s *TypedStore) DeletePolicyBinding(ctx context.Context, name string) error {
+	return s.client.Delete(ctx, PolicyBindingKey(name))
+}
+
+func (s *TypedStore) WatchPolicyBindings(ctx context.Context) (<-chan WatchEvent[resource.PolicyBinding], error) {
+	return watchTyped[resource.PolicyBinding](ctx, s.client, PolicyBindingsPrefix)
+}
+
+func (s *TypedStore) ListPolicyBindings(ctx context.Context) ([]*resource.PolicyBinding, error) {
+	return listTyped[resource.PolicyBinding](ctx, s.client, PolicyBindingsPrefix)
 }
 
 func (s *TypedStore) GetPolicy(ctx context.Context, name string) (*resource.Policy, error) {
@@ -115,25 +123,6 @@ func (s *TypedStore) ListDataSources(ctx context.Context) ([]*resource.DataSourc
 	return listTyped[resource.DataSource](ctx, s.client, DatasourcesPrefix)
 }
 
-func (s *TypedStore) GetTool(ctx context.Context, name string) (*resource.Tool, error) {
-	return getTyped[resource.Tool](ctx, s.client, ToolKey(name))
-}
-
-func (s *TypedStore) PutTool(ctx context.Context, obj *resource.Tool) error {
-	return putTyped(ctx, s.client, ToolKey(obj.Metadata.Name), obj)
-}
-
-func (s *TypedStore) DeleteTool(ctx context.Context, name string) error {
-	return s.client.Delete(ctx, ToolKey(name))
-}
-
-func (s *TypedStore) WatchTools(ctx context.Context) (<-chan WatchEvent[resource.Tool], error) {
-	return watchTyped[resource.Tool](ctx, s.client, ToolsPrefix)
-}
-
-func (s *TypedStore) ListTools(ctx context.Context) ([]*resource.Tool, error) {
-	return listTyped[resource.Tool](ctx, s.client, ToolsPrefix)
-}
 
 func (s *TypedStore) GetSecret(ctx context.Context, name string) (*resource.Secret, error) {
 	return getTyped[resource.Secret](ctx, s.client, SecretKey(name))

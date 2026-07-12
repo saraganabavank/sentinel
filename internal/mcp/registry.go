@@ -2,10 +2,11 @@ package mcp
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 const (
@@ -84,9 +85,34 @@ func (r *mcpRegistry) List() []MCPRegistryEntry {
 // GetToolsForRole tags every returned tool with the datasource it came from
 // (tool.DataSource), which is how the Planner knows which MCP server to
 // route a call to even when two datasources expose a same-named tool.
+//
+// role == "admin" is a full-access bypass, same as policy.Evaluate's own
+// "admin role bypass": every ready datasource's every tool is offered,
+// regardless of policy.AllowedDataSources' contents. Without this, an
+// admin Policy would need an AllowedDataSources entry enumerating every
+// datasource by exact name (this function has no wildcard datasource-name
+// matching, unlike policy.Evaluate's empty-AllowedTools-means-all-tools
+// convention for a single named datasource) -- impossible to keep correct
+// as datasources come and go, since a static Policy resource can't
+// enumerate ones that don't exist yet.
 func (r *mcpRegistry) GetToolsForRole(role string, policy resource.PolicySpec) []MCPTool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+
+	if strings.EqualFold(role, "admin") {
+		var result []MCPTool
+		for _, entry := range r.entries {
+			if entry.Status != StatusReady {
+				continue
+			}
+			for _, tool := range entry.Tools {
+				tagged := tool
+				tagged.DataSource = entry.Name
+				result = append(result, tagged)
+			}
+		}
+		return result
+	}
 
 	var result []MCPTool
 	for _, access := range policy.AllowedDataSources {

@@ -15,8 +15,8 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/storage"
-	"github.com/example/sentinel/internal/workqueue"
+	"github.com/saraganabavank/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/workqueue"
 )
 
 type ListFunc[T any] func(ctx context.Context) ([]*T, error)

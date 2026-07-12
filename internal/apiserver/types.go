@@ -1,6 +1,6 @@
 package apiserver
 
-import "github.com/example/sentinel/internal/response"
+import "github.com/saraganabavank/sentinel/internal/response"
 
 type AskRequest struct {
 	Prompt   string `json:"prompt"`

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/sentinel/internal/llm"
-	"github.com/example/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/resource"
 )
 
 type ProviderEntry struct {
@@ -104,45 +104,3 @@ func (c *DatasourceCache) List() map[string]*DatasourceEntry {
 	return out
 }
 
-type ToolEntry struct {
-	Spec       resource.ToolSpec
-	Registered bool
-}
-
-type ToolCache struct {
-	mu      sync.RWMutex
-	entries map[string]*ToolEntry
-}
-
-func NewToolCache() *ToolCache {
-	return &ToolCache{entries: make(map[string]*ToolEntry)}
-}
-
-func (c *ToolCache) Set(name string, entry *ToolEntry) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[name] = entry
-}
-
-func (c *ToolCache) Get(name string) (*ToolEntry, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	entry, ok := c.entries[name]
-	return entry, ok
-}
-
-func (c *ToolCache) Delete(name string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.entries, name)
-}
-
-func (c *ToolCache) List() map[string]*ToolEntry {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	out := make(map[string]*ToolEntry, len(c.entries))
-	for k, v := range c.entries {
-		out[k] = v
-	}
-	return out
-}

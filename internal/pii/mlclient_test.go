@@ -11,7 +11,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
-	piiv1 "github.com/example/sentinel/pkg/proto/pii/v1"
+	piiv1 "github.com/saraganabavank/sentinel/pkg/proto/pii/v1"
 )
 
 // fakePIIDetectorServer is a scripted in-process gRPC server implementing

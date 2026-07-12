@@ -11,7 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/llm"
 )
 
 type QueryType string

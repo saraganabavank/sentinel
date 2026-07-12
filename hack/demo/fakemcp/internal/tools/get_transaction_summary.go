@@ -6,8 +6,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/service"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/service"
 )
 
 type GetTransactionSummaryArgs struct {

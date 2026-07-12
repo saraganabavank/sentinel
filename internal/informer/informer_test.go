@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
-	"github.com/example/sentinel/internal/workqueue"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/workqueue"
 )
 
 func newProviderStore() (*storage.MemoryClient, *storage.TypedStore) {

@@ -1,0 +1,30 @@
+# Sentinel builds a github.com/tmc/langchaingo/llms/cohere client for
+# spec.provider: cohere (see internal/llm/factory.go). That client only
+# speaks Cohere's legacy, deprecated /v1/generate completion API, not the
+# v2 Chat API -- endpoint must be a bare host (the client appends
+# /v1/generate itself), not a full request URL.
+#
+# Known limitation: the legacy client only reads a single "prompt" string
+# with no system/user role separation, so Sentinel's tool-calling system
+# prompt and the user's actual question are concatenated into one message
+# (see langchainAdapter's combineSystemIntoHuman in
+# internal/llm/langchain_adapter.go) rather than sent as separate roles the
+# way OpenAI/Anthropic-backed providers do.
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: cohere
+spec:
+  provider: cohere
+  model: command-r-plus
+  endpoint: https://api.cohere.com
+  secretRef: cohere-secret
+  timeoutSeconds: 60
+---
+apiVersion: sentinel.io/v1
+kind: Secret
+metadata:
+  name: cohere-secret
+spec:
+  data:
+    apiKey: "YOUR_COHERE_API_KEY"

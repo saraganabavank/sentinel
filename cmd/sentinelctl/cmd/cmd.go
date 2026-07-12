@@ -5,15 +5,18 @@
 package cmd
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/example/sentinel/internal/clientconfig"
-	"github.com/example/sentinel/internal/config"
-	"github.com/example/sentinel/pkg/sdk"
+	"github.com/saraganabavank/sentinel/internal/clientconfig"
+	"github.com/saraganabavank/sentinel/internal/config"
+	"github.com/saraganabavank/sentinel/pkg/sdk"
 )
 
 // Factory threads the resolved server/token/provider (flag > env >
@@ -31,17 +34,71 @@ type Factory struct {
 	// ContextName is whichever context actually got resolved for this
 	// invocation (the --context flag if set, else Config.CurrentContext).
 	ContextName string
+	// TLSConfig is non-nil only when the resolved context authenticates via
+	// an mTLS client certificate instead of a bearer token (see
+	// cmd/sentinelctl/cmd/serviceaccount_credential.go) -- decoded once in
+	// NewSentinelctlCommand's PersistentPreRunE, where a malformed
+	// cert/key can be reported as a normal command error (Client() itself
+	// has no error return, matching every existing call site).
+	TLSConfig *tls.Config
 }
 
 func (f *Factory) Client() *sdk.HTTPClient {
 	server := strings.TrimRight(f.Viper.GetString("server"), "/")
+	if f.TLSConfig != nil {
+		return sdk.NewHTTPClientWithTLS(server, f.TLSConfig)
+	}
 	token := strings.TrimSpace(f.Viper.GetString("token"))
 	return sdk.NewHTTPClient(server, token)
 }
 
+// tlsConfigFromResolved decodes the base64 PEM cert/key/CA material a mTLS
+// context carries (see clientconfig.Resolved) into a real *tls.Config: the
+// client certificate goes in Certificates (proving this identity to the
+// server, which is mandatory once tls.enabled is set -- see
+// internal/apiserver's authenticate()), and the CA cert goes in RootCAs
+// (so this client trusts the server's self-signed TLS certificate, which
+// isn't in any public trust store). Returns nil, nil when resolved carries
+// no cert material at all -- the ordinary bearer-token case.
+func tlsConfigFromResolved(resolved *clientconfig.Resolved) (*tls.Config, error) {
+	if resolved.ClientCertificateData == "" {
+		return nil, nil
+	}
+	certPEM, err := base64.StdEncoding.DecodeString(resolved.ClientCertificateData)
+	if err != nil {
+		return nil, fmt.Errorf("decode client-certificate-data: %w", err)
+	}
+	keyPEM, err := base64.StdEncoding.DecodeString(resolved.ClientKeyData)
+	if err != nil {
+		return nil, fmt.Errorf("decode client-key-data: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("parse client certificate/key: %w", err)
+	}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
+	if resolved.CertificateAuthorityData != "" {
+		caPEM, err := base64.StdEncoding.DecodeString(resolved.CertificateAuthorityData)
+		if err != nil {
+			return nil, fmt.Errorf("decode certificate-authority-data: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("parse certificate-authority-data")
+		}
+		tlsConfig.RootCAs = pool
+	}
+	return tlsConfig, nil
+}
+
 // RequireToken gives commands that need a session a clear error instead of
-// a bare 401 from the server when no token is configured yet.
+// a bare 401 from the server when no credential is configured yet -- either
+// a bearer token or an mTLS client certificate (f.TLSConfig, see
+// cmd/sentinelctl/cmd/serviceaccount_credential.go) satisfies this.
 func (f *Factory) RequireToken() error {
+	if f.TLSConfig != nil {
+		return nil
+	}
 	if strings.TrimSpace(f.Viper.GetString("token")) == "" {
 		return fmt.Errorf("not logged in: run `sentinelctl login --server <url> --token <jwt>`, or pass --token")
 	}
@@ -66,7 +123,7 @@ func NewSentinelctlCommand() *cobra.Command {
 		Use:   "sentinelctl",
 		Short: "sentinelctl controls the Sentinel AI governance control plane",
 		Long: "sentinelctl controls the Sentinel AI governance control plane: apply resources,\n" +
-			"inspect providers/datasources/tools/policies, ask governed questions, and\n" +
+			"inspect providers/datasources/policies, ask governed questions, and\n" +
 			"review the audit trail.",
 		SilenceUsage:  true,
 		SilenceErrors: false,
@@ -90,6 +147,11 @@ func NewSentinelctlCommand() *cobra.Command {
 			v.SetDefault("server", firstNonEmpty(resolved.Server, "http://127.0.0.1:8080"))
 			v.SetDefault("token", resolved.Token)
 			v.SetDefault("provider", resolved.Provider)
+			tlsConfig, err := tlsConfigFromResolved(resolved)
+			if err != nil {
+				return fmt.Errorf("resolve mTLS credentials: %w", err)
+			}
+			factory.TLSConfig = tlsConfig
 			return nil
 		},
 	}
@@ -115,6 +177,7 @@ func NewSentinelctlCommand() *cobra.Command {
 	root.AddCommand(NewCmdAsk(factory))
 	root.AddCommand(NewCmdAudit(factory))
 	root.AddCommand(NewCmdToken(config.Default()))
+	root.AddCommand(NewCmdServiceAccounts())
 	root.AddCommand(NewCmdConfig(factory))
 	return root
 }

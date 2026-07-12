@@ -1,0 +1,23 @@
+# Anthropic's Messages API isn't OpenAI-compatible (x-api-key +
+# anthropic-version headers, system prompt as a top-level field, a
+# content-block response shape) -- Sentinel speaks it via
+# github.com/tmc/langchaingo/llms/anthropic (see internal/llm/factory.go),
+# selected because spec.provider: anthropic.
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: anthropic
+spec:
+  provider: anthropic
+  model: claude-3-5-sonnet-20241022
+  endpoint: https://api.anthropic.com/v1/messages
+  secretRef: anthropic-secret
+  timeoutSeconds: 60
+---
+apiVersion: sentinel.io/v1
+kind: Secret
+metadata:
+  name: anthropic-secret
+spec:
+  data:
+    apiKey: "YOUR_ANTHROPIC_API_KEY"

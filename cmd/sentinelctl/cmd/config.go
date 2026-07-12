@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/example/sentinel/internal/clientconfig"
+	"github.com/saraganabavank/sentinel/internal/clientconfig"
 )
 
 // NewCmdConfig groups the sentinelconfig-file management commands, mirroring

@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/sentinel/internal/cache"
-	"github.com/example/sentinel/internal/policy"
-	"github.com/example/sentinel/internal/rbac"
-	"github.com/example/sentinel/internal/resource"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/cache"
+	"github.com/saraganabavank/sentinel/internal/policy"
+	"github.com/saraganabavank/sentinel/internal/rbac"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
 
-func TestManagerReconcilesProviderDatasourceAndTool(t *testing.T) {
+func TestManagerReconcilesProviderAndDatasource(t *testing.T) {
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -53,12 +53,6 @@ func TestManagerReconcilesProviderDatasourceAndTool(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put datasource: %v", err)
 	}
-	if err := store.PutTool(ctx, &resource.Tool{
-		Metadata: resource.ObjectMeta{Name: "SearchTransactions"},
-		Spec:     resource.ToolSpec{Datasource: "payment-db", Permission: "transaction.read"},
-	}); err != nil {
-		t.Fatalf("put tool: %v", err)
-	}
 	if err := store.PutPolicy(ctx, &resource.Policy{
 		Metadata: resource.ObjectMeta{Name: "support-policy"},
 		Spec: resource.PolicySpec{Role: "support", AllowedDataSources: []resource.DataSourceAccess{
@@ -70,15 +64,13 @@ func TestManagerReconcilesProviderDatasourceAndTool(t *testing.T) {
 
 	providerCache := cache.NewProviderCache()
 	datasourceCache := cache.NewDatasourceCache()
-	toolCache := cache.NewToolCache()
 	policyEngine := policy.NewMemoryEngine(nil)
-	authorizer := rbac.NewMemoryAuthorizer(nil)
+	authorizer := rbac.NewMemoryAuthorizer(store, nil)
 
 	manager := NewManager(ManagerOptions{
 		Store:           store,
 		ProviderCache:   providerCache,
 		DatasourceCache: datasourceCache,
-		ToolCache:       toolCache,
 		PolicyEngine:    policyEngine,
 		Authorizer:      authorizer,
 	})
@@ -91,17 +83,16 @@ func TestManagerReconcilesProviderDatasourceAndTool(t *testing.T) {
 	for {
 		_, providerOK := providerCache.Get("openai-prod")
 		_, datasourceOK := datasourceCache.Get("payment-db")
-		toolEntry, toolOK := toolCache.Get("SearchTransactions")
 		decision, decErr := policyEngine.Evaluate(context.Background(), "support", "payment-db", "SearchTransactions", nil)
 		policyOK := decErr == nil && decision.Allowed
-		if providerOK && datasourceOK && toolOK && toolEntry.Registered && policyOK {
+		if providerOK && datasourceOK && policyOK {
 			break
 		}
 		select {
 		case <-deadline:
 			runCancel()
 			<-runDone
-			t.Fatalf("timed out waiting for reconciliation: provider=%v datasource=%v tool=%v policy=%v", providerOK, datasourceOK, toolOK, policyOK)
+			t.Fatalf("timed out waiting for reconciliation: provider=%v datasource=%v policy=%v", providerOK, datasourceOK, policyOK)
 		default:
 			time.Sleep(10 * time.Millisecond)
 		}

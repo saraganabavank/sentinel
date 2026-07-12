@@ -2,20 +2,44 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/clientconfig"
-	"github.com/example/sentinel/internal/config"
-	"github.com/example/sentinel/internal/runtime"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/clientconfig"
+	"github.com/saraganabavank/sentinel/internal/config"
+	"github.com/saraganabavank/sentinel/internal/pki"
+	"github.com/saraganabavank/sentinel/internal/resource"
+	"github.com/saraganabavank/sentinel/internal/runtime"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
+
+// adminPolicyName/adminRole are the fixed names writeClientConfig's
+// ensureAdminRBAC seeds so the bootstrap identity has somewhere to actually
+// point a PolicyBinding at -- "admin" is the specific role name
+// policy.Evaluate/mcp.GetToolsForRole both special-case as an unconditional
+// full-access bypass (see internal/policy/policy.go), the only practical
+// way to grant "every datasource, every tool" without enumerating
+// datasources that don't exist yet.
+const (
+	adminPolicyName = "admin-policy"
+	adminRole       = "admin"
+)
+
+// bootstrapCertValidity is how long the bootstrap admin's mTLS client
+// certificate (see writeClientConfig) is valid for -- a year is generous
+// for a local dev/bootstrap identity; re-running sentinel-server with
+// --client-config.enabled re-issues it well before expiry in practice.
+const bootstrapCertValidity = 365 * 24 * time.Hour
 
 func main() {
 	if err := newRootCommand().Execute(); err != nil {
@@ -61,8 +85,24 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().String("jwt.issuer", defaultCfg.JWT.Issuer, "JWT issuer")
 	cmd.Flags().String("jwt.audience", defaultCfg.JWT.Audience, "JWT audience")
 	cmd.Flags().Int("jwt.ttl-seconds", defaultCfg.JWT.TTLSeconds, "JWT token TTL in seconds")
-	cmd.Flags().StringSlice("etcd.endpoints", defaultCfg.Etcd.Endpoints, "etcd endpoints")
+	cmd.Flags().StringSlice("etcd.endpoints", defaultCfg.Etcd.Endpoints, "etcd endpoints (ignored when --etcd.embedded is set)")
 	cmd.Flags().String("etcd.prefix", defaultCfg.Etcd.Prefix, "etcd key prefix")
+	// etcd.embedded runs a real etcd server in-process (go.etcd.io/etcd/
+	// server/v3/embed) instead of connecting to an external cluster — the
+	// same "no external etcd required" approach k3s uses. Storage still
+	// goes through the exact same storage.EtcdClient either way; only how
+	// its endpoint came to exist differs. See internal/storage/embed.go.
+	cmd.Flags().Bool("etcd.embedded", defaultCfg.Etcd.Embedded, "run sentinel-server's own in-process etcd server instead of connecting to external etcd.endpoints")
+	cmd.Flags().String("etcd.data-dir", defaultCfg.Etcd.DataDir, "data directory for the embedded etcd server (only used with --etcd.embedded)")
+	cmd.Flags().String("etcd.client-url", defaultCfg.Etcd.ClientURL, "client URL for the embedded etcd server (only used with --etcd.embedded)")
+	cmd.Flags().String("etcd.peer-url", defaultCfg.Etcd.PeerURL, "peer URL for the embedded etcd server (only used with --etcd.embedded)")
+	// etcd.backup-*: periodic snapshotting of whichever etcd Endpoints ends
+	// up pointing at (embedded or external) — the same Maintenance.Snapshot
+	// call `etcdctl snapshot save` makes, just run on a timer in-process
+	// instead of from a cron job. Empty backup-dir (the default) disables it.
+	cmd.Flags().String("etcd.backup-dir", defaultCfg.Etcd.BackupDir, "directory to write periodic etcd snapshots to (empty disables backups)")
+	cmd.Flags().Int("etcd.backup-interval-seconds", defaultCfg.Etcd.BackupIntervalSeconds, "interval in seconds between etcd snapshot backups")
+	cmd.Flags().Int("etcd.backup-retain", defaultCfg.Etcd.BackupRetain, "number of etcd snapshot backups to retain before pruning the oldest")
 	cmd.Flags().String("nats.url", defaultCfg.NATS.URL, "NATS URL")
 	cmd.Flags().String("nats.subject-prefix", defaultCfg.NATS.SubjectPrefix, "NATS subject prefix")
 	cmd.Flags().String("logging.level", defaultCfg.Logging.Level, "logging level")
@@ -75,9 +115,14 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().Bool("rate-limit.enabled", defaultCfg.RateLimit.Enabled, "enable request rate limiting")
 	cmd.Flags().Int("rate-limit.requests-per-minute", defaultCfg.RateLimit.RequestsPerMinute, "rate limit per minute")
 	cmd.Flags().Int("rate-limit.burst", defaultCfg.RateLimit.Burst, "rate limit burst")
-	cmd.Flags().Bool("tls.enabled", defaultCfg.TLS.Enabled, "enable TLS")
-	cmd.Flags().String("tls.cert-ref", defaultCfg.TLS.CertRef, "TLS cert reference")
-	cmd.Flags().String("tls.key-ref", defaultCfg.TLS.KeyRef, "TLS key reference")
+	// tls.enabled turns on mandatory mTLS: every connection must present a
+	// client certificate signed by this server's own CA (generated under
+	// tls.ca-dir on first startup if not already there) -- there is no
+	// bearer-token fallback once this is on. See internal/pki and
+	// internal/apiserver's authenticate(). Off by default, so every existing
+	// plain-HTTP/JWT deployment (including hack/demo/demo.sh) is unaffected.
+	cmd.Flags().Bool("tls.enabled", defaultCfg.TLS.Enabled, "require mTLS client certificates on every connection instead of JWT bearer tokens")
+	cmd.Flags().String("tls.ca-dir", defaultCfg.TLS.CADir, "directory holding (or to generate) this server's CA and listener certificate (only used with --tls.enabled)")
 	cmd.Flags().String("pii.gliner-endpoint", defaultCfg.PII.GLiNEREndpoint, "gRPC target (host:port) of the GLiNER PII detection service (see services/gliner/); empty disables ML-based (RuleML) entity detection")
 	cmd.Flags().Int("pii.gliner-timeout-ms", defaultCfg.PII.GLiNERTimeoutMillis, "timeout in milliseconds for a GLiNER detect call")
 	// client-config.*: on startup, mint a bootstrap identity token and write
@@ -102,6 +147,13 @@ func newRootCommand() *cobra.Command {
 	_ = v.BindPFlag("jwt.ttl-seconds", cmd.Flags().Lookup("jwt.ttl-seconds"))
 	_ = v.BindPFlag("etcd.endpoints", cmd.Flags().Lookup("etcd.endpoints"))
 	_ = v.BindPFlag("etcd.prefix", cmd.Flags().Lookup("etcd.prefix"))
+	_ = v.BindPFlag("etcd.embedded", cmd.Flags().Lookup("etcd.embedded"))
+	_ = v.BindPFlag("etcd.data-dir", cmd.Flags().Lookup("etcd.data-dir"))
+	_ = v.BindPFlag("etcd.client-url", cmd.Flags().Lookup("etcd.client-url"))
+	_ = v.BindPFlag("etcd.peer-url", cmd.Flags().Lookup("etcd.peer-url"))
+	_ = v.BindPFlag("etcd.backup-dir", cmd.Flags().Lookup("etcd.backup-dir"))
+	_ = v.BindPFlag("etcd.backup-interval-seconds", cmd.Flags().Lookup("etcd.backup-interval-seconds"))
+	_ = v.BindPFlag("etcd.backup-retain", cmd.Flags().Lookup("etcd.backup-retain"))
 	_ = v.BindPFlag("nats.url", cmd.Flags().Lookup("nats.url"))
 	_ = v.BindPFlag("nats.subject-prefix", cmd.Flags().Lookup("nats.subject-prefix"))
 	_ = v.BindPFlag("logging.level", cmd.Flags().Lookup("logging.level"))
@@ -115,8 +167,7 @@ func newRootCommand() *cobra.Command {
 	_ = v.BindPFlag("rate-limit.requests-per-minute", cmd.Flags().Lookup("rate-limit.requests-per-minute"))
 	_ = v.BindPFlag("rate-limit.burst", cmd.Flags().Lookup("rate-limit.burst"))
 	_ = v.BindPFlag("tls.enabled", cmd.Flags().Lookup("tls.enabled"))
-	_ = v.BindPFlag("tls.cert-ref", cmd.Flags().Lookup("tls.cert-ref"))
-	_ = v.BindPFlag("tls.key-ref", cmd.Flags().Lookup("tls.key-ref"))
+	_ = v.BindPFlag("tls.ca-dir", cmd.Flags().Lookup("tls.ca-dir"))
 	_ = v.BindPFlag("pii.gliner-endpoint", cmd.Flags().Lookup("pii.gliner-endpoint"))
 	_ = v.BindPFlag("pii.gliner-timeout-ms", cmd.Flags().Lookup("pii.gliner-timeout-ms"))
 	_ = v.BindPFlag("client-config.enabled", cmd.Flags().Lookup("client-config.enabled"))
@@ -131,18 +182,75 @@ func newRootCommand() *cobra.Command {
 	return cmd
 }
 
-// writeClientConfig mints a bootstrap identity token straight from the
-// running server's own auth.Manager (app.JWT — the exact same signer
-// ValidateJWT checks incoming requests against, so this is a real,
-// immediately-usable token, not a separate/parallel auth mechanism) and
-// merges a cluster/user/context for it into the sentinelctl config file,
-// then makes that context current — the same kubeadm-init-writes-admin.conf
-// handoff kubeconfig does, except merged rather than overwritten, so running
-// a second server (a different --client-config.context) doesn't clobber a
-// context you already have pointed at another one. This doesn't touch or
-// weaken authentication in any way: every /v1 request still goes through
-// HTTPServer.authenticate exactly as before — this only automates the step
-// of getting a valid token onto disk for sentinelctl to pick up.
+// ensureAdminRBAC seeds a ServiceAccount for subject, an admin-role Policy,
+// and a PolicyBinding tying them together -- idempotently (only creates
+// what's missing, same "never clobber an existing resource" contract
+// runtime.seedDefaultPolicies already uses for the default support/auditor
+// policies), so a fresh install has a working, revocable admin identity in
+// the resource model itself rather than only a bearer token/certificate
+// that happens to decode to roles nothing else references. This matters
+// most under mTLS (internal/apiserver's authenticate() derives identity
+// purely from the certificate's CommonName, with no Roles claim at all --
+// without a real PolicyBinding, the bootstrap admin would authenticate
+// fine and then be denied everything), but runs unconditionally so
+// `sentinelctl get serviceaccounts/policies/policybindings` always shows a
+// complete picture regardless of which auth mode is active.
+func ensureAdminRBAC(ctx context.Context, store *storage.TypedStore, subject string) error {
+	if subject == "" {
+		return nil
+	}
+	if _, err := store.GetServiceAccount(ctx, subject); err != nil {
+		if err := store.PutServiceAccount(ctx, &resource.ServiceAccount{
+			TypeMeta: resource.TypeMeta{APIVersion: "sentinel.io/v1", Kind: "ServiceAccount"},
+			Metadata: resource.ObjectMeta{Name: subject},
+			Spec:     resource.ServiceAccountSpec{Description: "bootstrap admin identity, seeded on server startup"},
+		}); err != nil {
+			return fmt.Errorf("seed ServiceAccount %q: %w", subject, err)
+		}
+	}
+	if _, err := store.GetPolicy(ctx, adminPolicyName); err != nil {
+		if err := store.PutPolicy(ctx, &resource.Policy{
+			TypeMeta: resource.TypeMeta{APIVersion: "sentinel.io/v1", Kind: "Policy"},
+			Metadata: resource.ObjectMeta{Name: adminPolicyName},
+			// AllowedDataSources is deliberately empty -- the admin role is
+			// a full-access bypass in both policy.Evaluate and
+			// mcp.GetToolsForRole, not something a static per-datasource
+			// list could express (see their doc comments for why).
+			Spec: resource.PolicySpec{Role: adminRole},
+		}); err != nil {
+			return fmt.Errorf("seed Policy %q: %w", adminPolicyName, err)
+		}
+	}
+	bindingName := subject + "-admin-binding"
+	if _, err := store.GetPolicyBinding(ctx, bindingName); err != nil {
+		if err := store.PutPolicyBinding(ctx, &resource.PolicyBinding{
+			TypeMeta: resource.TypeMeta{APIVersion: "sentinel.io/v1", Kind: "PolicyBinding"},
+			Metadata: resource.ObjectMeta{Name: bindingName},
+			Spec:     resource.PolicyBindingSpec{ServiceAccount: subject, Policy: adminPolicyName},
+		}); err != nil {
+			return fmt.Errorf("seed PolicyBinding %q: %w", bindingName, err)
+		}
+	}
+	return nil
+}
+
+// writeClientConfig mints a bootstrap identity straight from the running
+// server's own signing material and merges a cluster/user/context for it
+// into the sentinelctl config file, then makes that context current — the
+// same kubeadm-init-writes-admin.conf handoff kubeconfig does, except
+// merged rather than overwritten, so running a second server (a different
+// --client-config.context) doesn't clobber a context you already have
+// pointed at another one.
+//
+// When cfg.TLS.Enabled, mTLS is mandatory (see internal/apiserver's
+// authenticate()) and there's no bearer-token fallback, so the bootstrap
+// identity is a client certificate signed by the server's own CA
+// (app.CACertPEM/CAKeyPEM — the exact same CA the TLS listener trusts,
+// via internal/pki.SignCert) rather than a JWT; otherwise it's a JWT from
+// app.JWT (the exact same signer ValidateJWT checks incoming requests
+// against), unchanged from before. Either way, this doesn't touch or
+// weaken authentication itself — it only automates getting a valid
+// credential onto disk for sentinelctl to pick up.
 func writeClientConfig(ctx context.Context, app *runtime.App, cfg config.Config, v *viper.Viper) error {
 	identity := auth.Identity{
 		Subject: v.GetString("client-config.subject"),
@@ -150,13 +258,27 @@ func writeClientConfig(ctx context.Context, app *runtime.App, cfg config.Config,
 		Roles:   v.GetStringSlice("client-config.roles"),
 		Claims:  map[string]any{"issued_by": "sentinel-server"},
 	}
-	token, err := app.JWT.Issue(ctx, identity)
-	if err != nil {
-		return err
+	if err := ensureAdminRBAC(ctx, storage.NewTypedStore(app.Storage), identity.Subject); err != nil {
+		return fmt.Errorf("seed admin RBAC resources: %w", err)
 	}
 	scheme := "http"
+	user := clientconfig.User{Subject: identity.Subject, Tenant: identity.Tenant, Roles: identity.Roles}
+	var caData string
 	if cfg.TLS.Enabled {
 		scheme = "https"
+		certPEM, keyPEM, err := pki.SignCert(app.CACertPEM, app.CAKeyPEM, identity.Subject, bootstrapCertValidity, x509.ExtKeyUsageClientAuth)
+		if err != nil {
+			return fmt.Errorf("sign bootstrap client certificate: %w", err)
+		}
+		user.ClientCertificateData = base64.StdEncoding.EncodeToString(certPEM)
+		user.ClientKeyData = base64.StdEncoding.EncodeToString(keyPEM)
+		caData = base64.StdEncoding.EncodeToString(app.CACertPEM)
+	} else {
+		token, err := app.JWT.Issue(ctx, identity)
+		if err != nil {
+			return err
+		}
+		user.Token = token
 	}
 	path := v.GetString("client-config.path")
 	name := v.GetString("client-config.context")
@@ -165,13 +287,8 @@ func writeClientConfig(ctx context.Context, app *runtime.App, cfg config.Config,
 	if err != nil {
 		return fmt.Errorf("load existing sentinelctl config: %w", err)
 	}
-	fileCfg.UpsertCluster(name, clientconfig.Cluster{Server: scheme + "://" + cfg.Server.Address})
-	fileCfg.UpsertUser(name, clientconfig.User{
-		Token:   token,
-		Subject: identity.Subject,
-		Tenant:  identity.Tenant,
-		Roles:   identity.Roles,
-	})
+	fileCfg.UpsertCluster(name, clientconfig.Cluster{Server: scheme + "://" + cfg.Server.Address, CertificateAuthorityData: caData})
+	fileCfg.UpsertUser(name, user)
 	// Preserve a previously chosen provider for this same context (e.g. the
 	// server just restarted) instead of clearing it on every startup.
 	provider := ""
@@ -185,7 +302,8 @@ func writeClientConfig(ctx context.Context, app *runtime.App, cfg config.Config,
 		return err
 	}
 	app.Logger.Info("wrote sentinelctl config", zap.String("path", path), zap.String("context", name))
-	fmt.Printf("sentinelctl is ready to use — context %q written to %s\n", name, path)
+	fmt.Printf("sentinelctl is ready to use — context %q (admin ServiceAccount %q, full-access via Policy %q)\n", name, identity.Subject, adminPolicyName)
+	fmt.Printf("sentinelconfig file: %s\n", path)
 	fmt.Printf("(sentinelctl reads this automatically; override with $SENTINELCONFIG or --sentinelconfig, or switch contexts with `sentinelctl config use-context`)\n")
 	return nil
 }

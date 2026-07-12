@@ -1,4 +1,4 @@
-module github.com/example/sentinel/hack/demo/fakemcp
+module github.com/saraganabavank/sentinel/hack/demo/fakemcp
 
 go 1.26.4
 

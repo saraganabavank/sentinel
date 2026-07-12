@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/example/sentinel/internal/apiserver"
-	"github.com/example/sentinel/pkg/sdk"
+	"github.com/saraganabavank/sentinel/internal/apiserver"
+	"github.com/saraganabavank/sentinel/pkg/sdk"
 )
 
 // secretEditTemplate is what `sentinelctl edit secret NAME` opens for a
@@ -89,6 +89,22 @@ func NewCmdEdit(f *Factory) *cobra.Command {
 				fmt.Println("Edit cancelled, no changes made.")
 				return nil
 			}
+			// metadata.name is what apply uses to decide "update this
+			// resource" vs. "create a new one" (see applyResource in
+			// internal/apiserver/resources.go) — real kubectl treats
+			// metadata.name as immutable and rejects a rename the same way,
+			// rather than silently creating a second resource under the new
+			// name and leaving NAME behind, untouched, under the old one.
+			editedName, err := peekMetadataName(edited)
+			if err != nil {
+				return err
+			}
+			if editedName == "" {
+				return fmt.Errorf("metadata.name is required")
+			}
+			if editedName != name {
+				return fmt.Errorf("metadata.name is immutable: cannot rename %q to %q via edit — this would create a new %s %q and leave %q untouched. Delete %q and apply a new resource named %q instead", name, editedName, plural, editedName, name, name, editedName)
+			}
 			resp, err := client.Apply(cmd.Context(), &sdk.Request{Payload: edited})
 			if err != nil {
 				return fmt.Errorf("apply failed: %w", err)
@@ -117,6 +133,22 @@ func existingSecretAuthType(cmd *cobra.Command, client *sdk.HTTPClient, name str
 		}
 	}
 	return "", nil
+}
+
+// peekMetadataName reads just metadata.name out of a resource YAML/JSON
+// document, without decoding the rest — the same "peek" approach
+// HTTPServer.handleApply uses for kind (see internal/apiserver/server.go),
+// applied here to metadata.name instead.
+func peekMetadataName(data []byte) (string, error) {
+	var peek struct {
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(data, &peek); err != nil {
+		return "", fmt.Errorf("decode edited resource: %w", err)
+	}
+	return strings.TrimSpace(peek.Metadata.Name), nil
 }
 
 // jsonToYAML round-trips through a generic map so the file offered to the

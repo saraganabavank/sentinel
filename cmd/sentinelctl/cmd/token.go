@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/internal/auth"
-	"github.com/example/sentinel/internal/config"
+	"github.com/saraganabavank/sentinel/internal/auth"
+	"github.com/saraganabavank/sentinel/internal/config"
 )
 
 // NewCmdToken is the operator/dev tool for minting a JWT directly from the

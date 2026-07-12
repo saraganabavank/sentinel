@@ -1,0 +1,35 @@
+# AWS Bedrock needs a SigV4-signed request, not a bearer token -- Sentinel
+# speaks it via github.com/tmc/langchaingo/llms/bedrock, backed by the real
+# AWS SDK (see internal/llm/bedrock.go), selected because spec.provider:
+# bedrock.
+#
+# region is required and is the only thing that determines which Bedrock
+# Runtime endpoint gets called -- the AWS SDK derives it, the same way the
+# AWS CLI or any other AWS SDK caller does. endpoint below is kept only for
+# documentation/continuity with older Sentinel versions; it is not read.
+#
+# The secret is optional: leave awsAccessKeyId/awsSecretAccessKey unset (or
+# skip secretRef entirely) to fall back to the ambient AWS credential chain
+# -- env vars, shared config, or an IAM role already attached to wherever
+# sentinel-server is running -- instead of a Sentinel-managed static key.
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: bedrock-claude
+spec:
+  provider: bedrock
+  model: anthropic.claude-3-sonnet-20240229-v1:0
+  endpoint: https://bedrock-runtime.us-east-1.amazonaws.com/model/anthropic.claude-3-sonnet-20240229-v1:0/invoke
+  region: us-east-1
+  secretRef: bedrock-secret
+  timeoutSeconds: 60
+---
+apiVersion: sentinel.io/v1
+kind: Secret
+metadata:
+  name: bedrock-secret
+spec:
+  data:
+    awsAccessKeyId: "YOUR_AWS_ACCESS_KEY_ID"
+    awsSecretAccessKey: "YOUR_AWS_SECRET_ACCESS_KEY"
+    # awsSessionToken: "YOUR_AWS_SESSION_TOKEN"   # only if using temporary/STS credentials

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/sentinel/internal/llm"
-	"github.com/example/sentinel/internal/pii"
-	"github.com/example/sentinel/internal/vault"
+	"github.com/saraganabavank/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/pii"
+	"github.com/saraganabavank/sentinel/internal/vault"
 )
 
 func TestExtractAccountNumberIsTokenized(t *testing.T) {

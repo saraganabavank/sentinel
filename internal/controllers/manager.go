@@ -7,9 +7,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"go.uber.org/zap"
 
-	"github.com/example/sentinel/internal/cache"
-	"github.com/example/sentinel/internal/mcp"
-	"github.com/example/sentinel/internal/storage"
+	"github.com/saraganabavank/sentinel/internal/cache"
+	"github.com/saraganabavank/sentinel/internal/mcp"
+	"github.com/saraganabavank/sentinel/internal/storage"
 )
 
 // Manager runs every Sentinel controller together in one process, mirroring
@@ -17,7 +17,6 @@ import (
 type Manager struct {
 	Provider   *ProviderController
 	Datasource *DatasourceController
-	Tool       *ToolController
 	Policy     *PolicyController
 	PIIPolicy  *PIIPolicyController
 	Secret     *SecretController
@@ -28,7 +27,6 @@ type ManagerOptions struct {
 	Store           *storage.TypedStore
 	ProviderCache   *cache.ProviderCache
 	DatasourceCache *cache.DatasourceCache
-	ToolCache       *cache.ToolCache
 	MCPRegistry     mcp.MCPRegistry
 	PolicyEngine    PolicyReloader
 	Authorizer      RoleSetter
@@ -43,7 +41,6 @@ type ManagerOptions struct {
 func NewManager(opts ManagerOptions) *Manager {
 	provider := NewProviderController(opts.Store, opts.ProviderCache, opts.Logger)
 	datasource := NewDatasourceController(opts.Store, opts.DatasourceCache, opts.MCPRegistry, opts.Logger)
-	tool := NewToolController(opts.Store, opts.ToolCache, opts.Logger)
 	policyController := NewPolicyController(opts.Store, opts.PolicyEngine, opts.Authorizer, opts.Logger)
 	piiPolicyController := NewPIIPolicyController(opts.Store, opts.PIIEngine, opts.Logger)
 	secret := NewSecretController(opts.Store, provider, datasource, opts.Logger)
@@ -54,7 +51,6 @@ func NewManager(opts ManagerOptions) *Manager {
 	return &Manager{
 		Provider:   provider,
 		Datasource: datasource,
-		Tool:       tool,
 		Policy:     policyController,
 		PIIPolicy:  piiPolicyController,
 		Secret:     secret,
@@ -65,7 +61,7 @@ func NewManager(opts ManagerOptions) *Manager {
 // Run starts every controller and blocks until ctx is cancelled and all of
 // them have drained, returning the first fatal startup error, if any.
 func (m *Manager) Run(ctx context.Context) error {
-	all := []Controller{m.Provider, m.Datasource, m.Tool, m.Policy, m.PIIPolicy, m.Secret}
+	all := []Controller{m.Provider, m.Datasource, m.Policy, m.PIIPolicy, m.Secret}
 	if m.Audit != nil {
 		all = append(all, m.Audit)
 	}

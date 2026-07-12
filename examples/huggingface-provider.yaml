@@ -1,0 +1,31 @@
+# Sentinel builds a github.com/tmc/langchaingo/llms/huggingface client for
+# spec.provider: huggingface (see internal/llm/factory.go). Unlike the raw
+# HuggingFace Inference API convention, that client wants endpoint as a
+# bare host and the target model as its own field -- it builds
+# {endpoint}/models/{model} itself, so baking the model into endpoint's path
+# (the old convention) would double the path.
+#
+# Known limitation: HuggingFace's classic Inference API takes one "inputs"
+# string with no separate system/user messages, so Sentinel's tool-calling
+# system prompt and the user's actual question are concatenated into one
+# message (see langchainAdapter's combineSystemIntoHuman in
+# internal/llm/langchain_adapter.go) rather than sent as separate roles the
+# way OpenAI/Anthropic-backed providers do.
+apiVersion: sentinel.io/v1
+kind: LLMProvider
+metadata:
+  name: huggingface
+spec:
+  provider: huggingface
+  model: meta-llama/Llama-3.1-8B-Instruct
+  endpoint: https://api-inference.huggingface.co
+  secretRef: huggingface-secret
+  timeoutSeconds: 60
+---
+apiVersion: sentinel.io/v1
+kind: Secret
+metadata:
+  name: huggingface-secret
+spec:
+  data:
+    apiKey: "YOUR_HUGGINGFACE_API_TOKEN"

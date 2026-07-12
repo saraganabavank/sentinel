@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/sentinel/hack/demo/fakemcp/internal/models"
+	"github.com/saraganabavank/sentinel/hack/demo/fakemcp/internal/models"
 )
 
 // SearchTransactionsFilter is search_transactions' fully-parsed argument

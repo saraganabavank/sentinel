@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/example/sentinel/internal/llm"
+	"github.com/saraganabavank/sentinel/internal/llm"
 )
 
 func TestRuleClassifierKnowledgeExamples(t *testing.T) {

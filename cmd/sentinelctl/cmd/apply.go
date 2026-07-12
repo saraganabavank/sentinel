@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/example/sentinel/pkg/sdk"
+	"github.com/saraganabavank/sentinel/pkg/sdk"
 )
 
 func NewCmdApply(f *Factory) *cobra.Command {
