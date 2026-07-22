@@ -84,7 +84,7 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().String("jwt.secret", defaultCfg.JWT.SecretRef, "JWT signing secret")
 	cmd.Flags().String("jwt.issuer", defaultCfg.JWT.Issuer, "JWT issuer")
 	cmd.Flags().String("jwt.audience", defaultCfg.JWT.Audience, "JWT audience")
-	cmd.Flags().Int("jwt.ttl-seconds", defaultCfg.JWT.TTLSeconds, "JWT token TTL in seconds")
+	cmd.Flags().Int("jwt.ttl-seconds", defaultCfg.JWT.TTLSeconds, "JWT token TTL in seconds (0 = tokens never expire)")
 	cmd.Flags().StringSlice("etcd.endpoints", defaultCfg.Etcd.Endpoints, "etcd endpoints (ignored when --etcd.embedded is set)")
 	cmd.Flags().String("etcd.prefix", defaultCfg.Etcd.Prefix, "etcd key prefix")
 	// etcd.embedded runs a real etcd server in-process (go.etcd.io/etcd/
@@ -125,6 +125,21 @@ func newRootCommand() *cobra.Command {
 	cmd.Flags().String("tls.ca-dir", defaultCfg.TLS.CADir, "directory holding (or to generate) this server's CA and listener certificate (only used with --tls.enabled)")
 	cmd.Flags().String("pii.gliner-endpoint", defaultCfg.PII.GLiNEREndpoint, "gRPC target (host:port) of the GLiNER PII detection service (see services/gliner/); empty disables ML-based (RuleML) entity detection")
 	cmd.Flags().Int("pii.gliner-timeout-ms", defaultCfg.PII.GLiNERTimeoutMillis, "timeout in milliseconds for a GLiNER detect call")
+	// git-backup.*: a one-shot, opt-in bootstrap restore -- see
+	// internal/gitbackup.RestoreIfEmpty and GitBackupConfig's doc comment.
+	// Ongoing backup/sync is configured entirely via applied GitBackup
+	// resources, not these flags; these only cover a genuinely fresh, empty
+	// server finding its way back to a previous backup with no manual
+	// replay. Off by default. --git-backup.token-file (a file path, not a
+	// raw token flag) keeps the credential off the process command
+	// line/shell history.
+	cmd.Flags().Bool("git-backup.enabled", defaultCfg.GitBackup.Enabled, "on a genuinely fresh/empty server, restore resources from --git-backup.repo-url before starting normal operation")
+	cmd.Flags().String("git-backup.repo-url", defaultCfg.GitBackup.RepoURL, "git repo URL to restore from on empty startup (required with --git-backup.enabled)")
+	cmd.Flags().String("git-backup.branch", defaultCfg.GitBackup.Branch, "git branch to restore from")
+	cmd.Flags().String("git-backup.path", defaultCfg.GitBackup.Path, "subdirectory within the repo the backup was written under (empty means repo root)")
+	cmd.Flags().String("git-backup.username", defaultCfg.GitBackup.Username, "git username for HTTP Basic Auth (default: x-access-token, the GitHub/GitLab PAT convention)")
+	cmd.Flags().String("git-backup.token-file", defaultCfg.GitBackup.TokenFile, "path to a file containing the git credential (never pass the token itself as a flag value)")
+	cmd.Flags().String("git-backup.work-dir", defaultCfg.GitBackup.WorkDirRoot, "root directory for each GitBackup resource's persistent local working tree")
 	// client-config.*: on startup, mint a bootstrap identity token and write
 	// it (with the server URL) to a sentinelctl config file — the same
 	// kubeadm-init-writes-admin.conf handoff kubeconfig does, so a freshly
@@ -170,6 +185,13 @@ func newRootCommand() *cobra.Command {
 	_ = v.BindPFlag("tls.ca-dir", cmd.Flags().Lookup("tls.ca-dir"))
 	_ = v.BindPFlag("pii.gliner-endpoint", cmd.Flags().Lookup("pii.gliner-endpoint"))
 	_ = v.BindPFlag("pii.gliner-timeout-ms", cmd.Flags().Lookup("pii.gliner-timeout-ms"))
+	_ = v.BindPFlag("git-backup.enabled", cmd.Flags().Lookup("git-backup.enabled"))
+	_ = v.BindPFlag("git-backup.repo-url", cmd.Flags().Lookup("git-backup.repo-url"))
+	_ = v.BindPFlag("git-backup.branch", cmd.Flags().Lookup("git-backup.branch"))
+	_ = v.BindPFlag("git-backup.path", cmd.Flags().Lookup("git-backup.path"))
+	_ = v.BindPFlag("git-backup.username", cmd.Flags().Lookup("git-backup.username"))
+	_ = v.BindPFlag("git-backup.token-file", cmd.Flags().Lookup("git-backup.token-file"))
+	_ = v.BindPFlag("git-backup.work-dir", cmd.Flags().Lookup("git-backup.work-dir"))
 	_ = v.BindPFlag("client-config.enabled", cmd.Flags().Lookup("client-config.enabled"))
 	_ = v.BindPFlag("client-config.path", cmd.Flags().Lookup("client-config.path"))
 	_ = v.BindPFlag("client-config.context", cmd.Flags().Lookup("client-config.context"))

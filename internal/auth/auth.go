@@ -45,6 +45,13 @@ func NewManager(secret, issuer, audience string, ttl time.Duration) *Manager {
 	}
 }
 
+// Issue mints a token for identity. A non-positive ttl (m.ttl <= 0) omits
+// the "exp" claim entirely rather than backdating it -- jwt.ParseWithClaims
+// only enforces expiration when the claim is present (no
+// jwt.WithExpirationRequired() option is set below), so a token issued this
+// way never expires until the signing secret itself is rotated. Opt-in only
+// (ttl-seconds must be explicitly set to 0), so the default TTL'd behavior
+// is unchanged.
 func (m *Manager) Issue(ctx context.Context, identity Identity) (string, error) {
 	if identity.Subject == "" {
 		return "", errors.New("subject is required")
@@ -54,15 +61,14 @@ func (m *Manager) Issue(ctx context.Context, identity Identity) (string, error) 
 		Roles:  append([]string(nil), identity.Roles...),
 		Meta:   identity.Claims,
 		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    m.issuer,
-			Subject:   identity.Subject,
-			Audience:  jwt.ClaimStrings{m.audience},
-			IssuedAt:  jwt.NewNumericDate(time.Now().UTC()),
-			ExpiresAt: jwt.NewNumericDate(time.Now().UTC().Add(m.ttl)),
+			Issuer:   m.issuer,
+			Subject:  identity.Subject,
+			Audience: jwt.ClaimStrings{m.audience},
+			IssuedAt: jwt.NewNumericDate(time.Now().UTC()),
 		},
 	}
-	if claims.ExpiresAt == nil {
-		return "", errors.New("token expiration missing")
+	if m.ttl > 0 {
+		claims.ExpiresAt = jwt.NewNumericDate(time.Now().UTC().Add(m.ttl))
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()

@@ -7,7 +7,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BIN_DIR="$ROOT/bin"
+# DEMO_BIN_DIR: same override pattern as DEMO_LLM_ADDR etc. below -- lets
+# verification/testing point an entire demo session at a scratch directory
+# instead of the real repo's bin/, without touching this script's logic.
+BIN_DIR="${DEMO_BIN_DIR:-$ROOT/bin}"
 DEMO_DIR="$BIN_DIR/demo"
 PID_FILE="$DEMO_DIR/pids"
 
@@ -44,6 +47,72 @@ cmd_build() {
 	echo "built sentinel-server, sentinelctl, fake_llm, fake_mcp into $BIN_DIR"
 }
 
+# prompt_git_backup asks whether to enable the GitBackup disaster-recovery
+# mechanism for this demo session, and if so collects+verifies a repo URL/
+# username/token *before* sentinel-server ever starts (sentinelctl gitbackup
+# verify runs entirely client-side, no server needed for that check). State
+# is written to $DEMO_DIR/git-backup-state so the later `demo.sh apply` call
+# -- a separate process, run after sentinel-server is actually up -- can
+# apply the matching Secret+GitBackup resource. Skips the prompt entirely
+# (defaults to disabled) when stdin isn't a terminal, so this never hangs a
+# non-interactive invocation.
+prompt_git_backup() {
+	GIT_BACKUP_ENABLED=false
+	GIT_BACKUP_REPO_URL=""
+	GIT_BACKUP_USERNAME=""
+	GIT_BACKUP_TOKEN_FILE=""
+
+	if [ ! -t 0 ]; then
+		echo "git backup: stdin is not a terminal, skipping prompt (disabled for this demo)"
+	else
+		local enable=""
+		read -r -p "Enable git backup for this demo (push resource state to a git repo)? [y/N] " enable || true
+		case "$enable" in
+		[Yy]*)
+			local url="" username="" token=""
+			read -r -p "Git repo URL (e.g. https://github.com/your-org/sentinel-backup.git): " url
+			read -r -p "Git username [x-access-token]: " username
+			username="${username:-x-access-token}"
+			read -r -s -p "Git token: " token
+			echo
+
+			if [ -z "$url" ] || [ -z "$token" ]; then
+				echo "git backup: repo URL and token are both required -- disabling git backup for this demo" >&2
+			else
+				mkdir -p "$DEMO_DIR"
+				local token_file="$DEMO_DIR/git-backup-token"
+				(umask 077 && printf '%s' "$token" >"$token_file")
+				unset token
+
+				echo "verifying git repo URL and token..."
+				if "$BIN_DIR/sentinelctl" gitbackup verify \
+					--repo-url="$url" --username="$username" --token-file="$token_file"; then
+					echo "git backup verified -- enabling for this demo session"
+					GIT_BACKUP_ENABLED=true
+					GIT_BACKUP_REPO_URL="$url"
+					GIT_BACKUP_USERNAME="$username"
+					GIT_BACKUP_TOKEN_FILE="$token_file"
+				else
+					echo "git backup verification failed -- continuing WITHOUT git backup for this demo" >&2
+					rm -f "$token_file"
+				fi
+			fi
+			;;
+		*)
+			echo "git backup disabled for this demo"
+			;;
+		esac
+	fi
+
+	mkdir -p "$DEMO_DIR"
+	{
+		printf 'GIT_BACKUP_ENABLED=%s\n' "$GIT_BACKUP_ENABLED"
+		printf 'GIT_BACKUP_REPO_URL=%q\n' "$GIT_BACKUP_REPO_URL"
+		printf 'GIT_BACKUP_USERNAME=%q\n' "$GIT_BACKUP_USERNAME"
+		printf 'GIT_BACKUP_TOKEN_FILE=%q\n' "$GIT_BACKUP_TOKEN_FILE"
+	} >"$DEMO_DIR/git-backup-state"
+}
+
 cmd_up() {
 	if [ -f "$PID_FILE" ]; then
 		echo "demo already appears to be running (found $PID_FILE) -- run 'make demo-down' first" >&2
@@ -63,6 +132,8 @@ cmd_up() {
 	echo $! >>"$PID_FILE"
 	sleep 1
 
+	prompt_git_backup
+
 	# --client-config.context=demo: writes/updates only the "demo" cluster/
 	# user/context in sentinelconfig (see internal/clientconfig) and makes it
 	# current, without disturbing any other context you already have.
@@ -70,49 +141,133 @@ cmd_up() {
 	# is already the default -- pointed at $DEMO_DIR so `make demo-down`
 	# (below) can wipe it for a predictable fresh start every session,
 	# instead of quietly reusing state from a previous one.
-	"$BIN_DIR/sentinel-server" \
-		--server.address="$SERVER_ADDR" \
-		--client-config.context=demo \
-		--etcd.embedded \
-		--etcd.data-dir="$DEMO_DIR/etcd-data" \
-		--etcd.client-url="http://$ETCD_CLIENT_ADDR" \
-		--etcd.peer-url="http://$ETCD_PEER_ADDR" \
+	# --jwt.ttl-seconds=0: the bootstrap admin token this writes into
+	# sentinelconfig (see writeClientConfig in cmd/sentinel-server) never
+	# expires -- this is a local, throwaway demo environment, not something
+	# exposed beyond localhost, so there's no reason to have it go stale and
+	# force a `make demo` restart just to keep using it.
+	server_args=(
+		--server.address="$SERVER_ADDR"
+		--client-config.context=demo
+		--jwt.ttl-seconds=0
+		--etcd.embedded
+		--etcd.data-dir="$DEMO_DIR/etcd-data"
+		--etcd.client-url="http://$ETCD_CLIENT_ADDR"
+		--etcd.peer-url="http://$ETCD_PEER_ADDR"
+	)
+	# --git-backup.*: only added when prompt_git_backup above collected and
+	# verified a repo URL/token -- this is the bootstrap-restore path (see
+	# internal/gitbackup.RestoreIfEmpty), a no-op unless this demo etcd is
+	# genuinely empty of GitBackup resources. Ongoing sync additionally
+	# needs an applied GitBackup resource, which cmd_apply below adds once
+	# the server is actually up.
+	if [ "$GIT_BACKUP_ENABLED" = true ]; then
+		server_args+=(
+			--git-backup.enabled
+			--git-backup.repo-url="$GIT_BACKUP_REPO_URL"
+			--git-backup.username="$GIT_BACKUP_USERNAME"
+			--git-backup.token-file="$GIT_BACKUP_TOKEN_FILE"
+			--git-backup.work-dir="$DEMO_DIR/git-backup"
+		)
+	fi
+
+	"$BIN_DIR/sentinel-server" "${server_args[@]}" \
 		>"$DEMO_DIR/server.log" 2>&1 &
 	echo $! >>"$PID_FILE"
-	sleep 2
 
-	if ! kill -0 "$(tail -n1 "$PID_FILE")" 2>/dev/null; then
-		echo "sentinel-server failed to start -- check $DEMO_DIR/server.log" >&2
-		cat "$DEMO_DIR/server.log" >&2
-		exit 1
-	fi
+	# Poll /healthz instead of a fixed sleep: startup time isn't constant --
+	# e.g. --git-backup.enabled adds a synchronous git clone (see
+	# internal/gitbackup.RestoreIfEmpty) before the HTTP listener ever binds,
+	# which a short fixed sleep can undershoot, leaving the very next `demo.sh
+	# apply` to hit connection-refused against a process that's alive
+	# (kill -0 would say so) but not yet actually serving.
+	local waited=0
+	until curl -fsS -o /dev/null "http://$SERVER_ADDR/healthz" 2>/dev/null; do
+		if ! kill -0 "$(tail -n1 "$PID_FILE")" 2>/dev/null; then
+			echo "sentinel-server failed to start -- check $DEMO_DIR/server.log" >&2
+			cat "$DEMO_DIR/server.log" >&2
+			exit 1
+		fi
+		if [ "$waited" -ge 30 ]; then
+			echo "sentinel-server did not become healthy within 30s -- check $DEMO_DIR/server.log" >&2
+			cat "$DEMO_DIR/server.log" >&2
+			exit 1
+		fi
+		sleep 1
+		waited=$((waited + 1))
+	done
 
 	echo "fake LLM listening on $LLM_ADDR (log: $DEMO_DIR/llm.log)"
 	echo "fake MCP listening on $MCP_ADDR (log: $DEMO_DIR/mcp.log)"
 	echo "sentinel-server listening on $SERVER_ADDR (log: $DEMO_DIR/server.log)"
 	echo "sentinel-server's own etcd listening on $ETCD_CLIENT_ADDR (data: $DEMO_DIR/etcd-data)"
 	echo "sentinelctl context \"demo\" written and set as current"
+	# No --client-config.path was passed above, so sentinel-server wrote it to
+	# its default (see internal/clientconfig.DefaultPath): $SENTINELCONFIG if
+	# set, otherwise ~/.sentinel/config.yaml.
+	echo "sentinelconfig file: ${SENTINELCONFIG:-$HOME/.sentinel/config.yaml}"
+	if [ "$GIT_BACKUP_ENABLED" = true ]; then
+		echo "git backup: enabled for this session (repo: $GIT_BACKUP_REPO_URL) -- 'demo.sh apply' will apply its GitBackup resource"
+	fi
 }
 
 cmd_apply() {
 	mkdir -p "$DEMO_DIR"
-	# demo-gemini's secret is rendered here (never checked in with a real key):
-	# GEMINI_API_KEY substituted into the template and applied first, so
-	# 2b-provider-gemini.yaml's secretRef already resolves by the time it's
-	# applied in the loop below. Without the env var, demo-gemini is left
-	# applied-but-unauthenticated -- harmless, same as any other unreachable
-	# provider.
-	if [ -n "${GEMINI_API_KEY:-}" ]; then
-		echo "== applying demo-gemini-secret (from \$GEMINI_API_KEY) =="
-		sed "s#\${GEMINI_API_KEY}#${GEMINI_API_KEY}#" "$ROOT/hack/demo/resources/gemini-secret.yaml.tmpl" >"$DEMO_DIR/gemini-secret.yaml"
-		"$BIN_DIR/sentinelctl" apply -f "$DEMO_DIR/gemini-secret.yaml"
-	else
-		echo "== \$GEMINI_API_KEY not set -- skipping demo-gemini-secret (demo-gemini provider will stay unauthenticated) =="
-	fi
 	for f in "$ROOT"/hack/demo/resources/*.yaml; do
 		echo "== applying $(basename "$f") =="
 		"$BIN_DIR/sentinelctl" apply -f "$f"
 	done
+
+	apply_git_backup
+}
+
+# apply_git_backup applies a Secret+GitBackup resource pair when
+# prompt_git_backup (see cmd_up) collected and verified git-backup settings
+# for this session -- read from $DEMO_DIR/git-backup-state, since cmd_up and
+# cmd_apply are separate `demo.sh` invocations (see the `demo` Makefile
+# target: `demo-up` then a separate `demo-apply`). This is the ongoing-sync
+# half of git backup: the --git-backup.* flags cmd_up passed to
+# sentinel-server only cover the one-shot bootstrap restore, they don't by
+# themselves make the server sync anything going forward -- that needs an
+# actual GitBackup resource in the store, applied here.
+apply_git_backup() {
+	local state_file="$DEMO_DIR/git-backup-state"
+	[ -f "$state_file" ] || return 0
+
+	GIT_BACKUP_ENABLED=false
+	GIT_BACKUP_REPO_URL=""
+	GIT_BACKUP_USERNAME=""
+	GIT_BACKUP_TOKEN_FILE=""
+	# shellcheck source=/dev/null
+	. "$state_file"
+
+	[ "$GIT_BACKUP_ENABLED" = true ] || return 0
+	[ -f "$GIT_BACKUP_TOKEN_FILE" ] || {
+		echo "git backup: token file $GIT_BACKUP_TOKEN_FILE missing, skipping GitBackup apply" >&2
+		return 0
+	}
+
+	local token
+	token="$(cat "$GIT_BACKUP_TOKEN_FILE")"
+	local rendered="$DEMO_DIR/git-backup.yaml"
+	cat >"$rendered" <<EOF
+apiVersion: sentinel.io/v1
+kind: Secret
+metadata: {name: demo-git-backup-token}
+spec: {data: {username: "${GIT_BACKUP_USERNAME}", token: "${token}"}}
+---
+apiVersion: sentinel.io/v1
+kind: GitBackup
+metadata: {name: demo-git-backup}
+spec:
+  repoUrl: ${GIT_BACKUP_REPO_URL}
+  branch: main
+  secretRef: demo-git-backup-token
+EOF
+
+	echo "== applying git backup (repo=$GIT_BACKUP_REPO_URL) =="
+	"$BIN_DIR/sentinelctl" apply -f "$rendered"
+	echo "check it: $BIN_DIR/sentinelctl get gitbackups demo-git-backup -o yaml"
 }
 
 # cmd_add_provider applies one extra LLMProvider+Secret from env vars, so
@@ -139,7 +294,7 @@ cmd_apply() {
 # apiKey -- see examples/bedrock-provider.yaml and apply it directly instead.
 #
 # Rendered to bin/demo/ (gitignored) so the real key never sits in a
-# tracked file, same as demo-gemini's secret in cmd_apply above.
+# tracked file.
 cmd_add_provider() {
 	: "${SENTINEL_LLM_PROVIDER:?SENTINEL_LLM_PROVIDER is required, e.g. openai, anthropic, googleai, ollama, cohere, mistral, huggingface, azureopenai}"
 	: "${SENTINEL_LLM_MODEL:?SENTINEL_LLM_MODEL is required}"

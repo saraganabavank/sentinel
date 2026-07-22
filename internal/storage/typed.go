@@ -164,6 +164,26 @@ func (s *TypedStore) ListPIIPolicies(ctx context.Context) ([]*resource.PIIPolicy
 	return listTyped[resource.PIIPolicy](ctx, s.client, PIIPoliciesPrefix)
 }
 
+func (s *TypedStore) GetGitBackup(ctx context.Context, name string) (*resource.GitBackup, error) {
+	return getTyped[resource.GitBackup](ctx, s.client, GitBackupKey(name))
+}
+
+func (s *TypedStore) PutGitBackup(ctx context.Context, obj *resource.GitBackup) error {
+	return putTyped(ctx, s.client, GitBackupKey(obj.Metadata.Name), obj)
+}
+
+func (s *TypedStore) DeleteGitBackup(ctx context.Context, name string) error {
+	return s.client.Delete(ctx, GitBackupKey(name))
+}
+
+func (s *TypedStore) WatchGitBackups(ctx context.Context) (<-chan WatchEvent[resource.GitBackup], error) {
+	return watchTyped[resource.GitBackup](ctx, s.client, GitBackupsPrefix)
+}
+
+func (s *TypedStore) ListGitBackups(ctx context.Context) ([]*resource.GitBackup, error) {
+	return listTyped[resource.GitBackup](ctx, s.client, GitBackupsPrefix)
+}
+
 func (s *TypedStore) GetAuditRecord(ctx context.Context, tenant, date, timestamp, id string) (*resource.AuditRecord, error) {
 	return getTyped[resource.AuditRecord](ctx, s.client, AuditKey(tenant, date, timestamp, id))
 }

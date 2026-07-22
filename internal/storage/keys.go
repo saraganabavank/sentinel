@@ -14,6 +14,7 @@ const (
 	SecretsPrefix         = PrefixSentinel + "/secrets"
 	AuditPrefix           = PrefixSentinel + "/audit"
 	PIIPoliciesPrefix     = PrefixSentinel + "/piipolicies"
+	GitBackupsPrefix      = PrefixSentinel + "/gitbackups"
 )
 
 func join(prefix string, parts ...string) string {
@@ -36,6 +37,7 @@ func ProviderKey(name string) string       { return join(ProvidersPrefix, name) 
 func DatasourceKey(name string) string     { return join(DatasourcesPrefix, name) }
 func SecretKey(name string) string         { return join(SecretsPrefix, name) }
 func PIIPolicyKey(name string) string      { return join(PIIPoliciesPrefix, name) }
+func GitBackupKey(name string) string      { return join(GitBackupsPrefix, name) }
 func AuditKey(tenant, date, timestamp, id string) string {
 	return join(AuditPrefix, tenant, date, timestamp, id)
 }

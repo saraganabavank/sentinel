@@ -13,6 +13,7 @@ type Config struct {
 	RateLimit RateLimitConfig
 	TLS       TLSConfig
 	PII       PIIConfig
+	GitBackup GitBackupConfig
 }
 
 type ServerConfig struct {
@@ -109,4 +110,30 @@ type PIIConfig struct {
 	// simply never fires.
 	GLiNEREndpoint      string
 	GLiNERTimeoutMillis int
+}
+
+// GitBackupConfig configures the one-shot bootstrap restore performed by
+// internal/gitbackup.RestoreIfEmpty (see runtime.Build) -- it does NOT
+// configure ongoing backup/sync, which is entirely owned by applied
+// GitBackup resources (see internal/resource.GitBackupSpec) and
+// internal/controllers.GitBackupController; this only covers how a
+// genuinely fresh, empty server finds its way back to a previous backup
+// with zero manual replay. Off by default (Enabled false): no server that
+// hasn't explicitly opted in ever clones/applies arbitrary remote content
+// at startup. TokenFile (not a raw token flag) keeps the credential out of
+// the process command line/shell history, the same reasoning behind
+// sentinelctl's own offline cert-signing flags never taking a raw key
+// inline.
+type GitBackupConfig struct {
+	Enabled  bool
+	RepoURL  string
+	Branch   string
+	Path     string
+	// Username defaults to "x-access-token" (the GitHub/GitLab
+	// personal-access-token convention) when empty -- see
+	// internal/gitbackup's basicAuth. Not a secret itself, unlike
+	// TokenFile, so it's an ordinary flag value.
+	Username    string
+	TokenFile   string
+	WorkDirRoot string
 }

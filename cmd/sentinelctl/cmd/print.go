@@ -22,13 +22,14 @@ var resourceAliases = map[string]string{
 	"piipolicy": "piipolicies", "piipolicies": "piipolicies",
 	"serviceaccount": "serviceaccounts", "serviceaccounts": "serviceaccounts",
 	"policybinding": "policybindings", "policybindings": "policybindings",
+	"gitbackup": "gitbackups", "gitbackups": "gitbackups",
 }
 
 func normalizeResourceType(raw string) (string, error) {
 	if plural, ok := resourceAliases[strings.ToLower(strings.TrimSpace(raw))]; ok {
 		return plural, nil
 	}
-	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|policies|secrets|piipolicies|serviceaccounts|policybindings)", raw)
+	return "", fmt.Errorf("unknown resource type %q (expected providers|datasources|policies|secrets|piipolicies|serviceaccounts|policybindings|gitbackups)", raw)
 }
 
 // printResourceYAML and printResourceJSON back `get -o yaml`/`-o json`.

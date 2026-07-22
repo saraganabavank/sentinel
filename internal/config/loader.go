@@ -56,6 +56,12 @@ func Default() Config {
 			GLiNEREndpoint:      "",
 			GLiNERTimeoutMillis: 800,
 		},
+		GitBackup: GitBackupConfig{
+			Enabled:     false,
+			Branch:      "main",
+			Username:    "x-access-token",
+			WorkDirRoot: "bin/git-backup",
+		},
 	}
 }
 
@@ -110,7 +116,13 @@ func FromViper(v *viper.Viper) Config {
 	if value := strings.TrimSpace(v.GetString("jwt.secret")); value != "" {
 		cfg.JWT.SecretRef = value
 	}
-	if value := v.GetInt("jwt.ttl-seconds"); value > 0 {
+	// >= 0, not > 0: 0 is a real, intentional value here ("never expire" --
+	// see auth.Manager.Issue), not "flag unset". Unlike every other Int flag
+	// in this file, --jwt.ttl-seconds is always bound via BindPFlag with its
+	// Default()-matching value already wired in as the pflag default, so
+	// v.GetInt still resolves correctly (3600) when the flag isn't passed at
+	// all -- this branch only needs to stop discarding an explicit 0.
+	if value := v.GetInt("jwt.ttl-seconds"); value >= 0 {
 		cfg.JWT.TTLSeconds = value
 	}
 	if value := strings.TrimSpace(v.GetString("nats.url")); value != "" {
@@ -151,6 +163,25 @@ func FromViper(v *viper.Viper) Config {
 	if value := v.GetInt("pii.gliner-timeout-ms"); value > 0 {
 		cfg.PII.GLiNERTimeoutMillis = value
 	}
+	cfg.GitBackup.Enabled = v.GetBool("git-backup.enabled") || cfg.GitBackup.Enabled
+	if value := strings.TrimSpace(v.GetString("git-backup.repo-url")); value != "" {
+		cfg.GitBackup.RepoURL = value
+	}
+	if value := strings.TrimSpace(v.GetString("git-backup.branch")); value != "" {
+		cfg.GitBackup.Branch = value
+	}
+	if value := strings.TrimSpace(v.GetString("git-backup.path")); value != "" {
+		cfg.GitBackup.Path = value
+	}
+	if value := strings.TrimSpace(v.GetString("git-backup.username")); value != "" {
+		cfg.GitBackup.Username = value
+	}
+	if value := strings.TrimSpace(v.GetString("git-backup.token-file")); value != "" {
+		cfg.GitBackup.TokenFile = value
+	}
+	if value := strings.TrimSpace(v.GetString("git-backup.work-dir")); value != "" {
+		cfg.GitBackup.WorkDirRoot = value
+	}
 	return cfg
 }
 
@@ -177,6 +208,9 @@ func Validate(cfg Config) error {
 	}
 	if cfg.TLS.Enabled && cfg.TLS.CADir == "" {
 		return fmt.Errorf("tls.ca-dir is required when tls.enabled is set")
+	}
+	if cfg.GitBackup.Enabled && cfg.GitBackup.RepoURL == "" {
+		return fmt.Errorf("git-backup.repo-url is required when git-backup.enabled is set")
 	}
 	return nil
 }

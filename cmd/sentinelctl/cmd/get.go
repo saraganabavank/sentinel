@@ -176,6 +176,12 @@ func printWatchEvent(plural string, event sdk.WatchEvent, printer func(payload [
 			return err
 		}
 		fmt.Printf("%-8s %-30s %-20s %s\n", eventType, pb.Metadata.Name, pb.Spec.ServiceAccount, pb.Spec.Policy)
+	case "gitbackups":
+		var gb resource.GitBackup
+		if err := json.Unmarshal(event.Object, &gb); err != nil {
+			return err
+		}
+		fmt.Printf("%-8s %-30s %-40s %-10s %s\n", eventType, gb.Metadata.Name, gb.Spec.RepoURL, branchOrDefault(gb.Spec.Branch), gb.Status.Phase)
 	default:
 		fmt.Printf("%-8s %-30s\n", eventType, event.Name)
 	}
@@ -262,8 +268,28 @@ func printResourceTable(plural string, payload []byte, single bool) error {
 			tw.Row(pb.Metadata.Name, pb.Spec.ServiceAccount, pb.Spec.Policy, ageString(pb.Metadata.CreationTimestamp))
 		}
 		return tw.Flush()
+	case "gitbackups":
+		items, err := decodeList[resource.GitBackup](payload, single)
+		if err != nil {
+			return err
+		}
+		tw := newTableWriter("NAME", "REPO", "BRANCH", "PHASE", "AGE")
+		for _, gb := range items {
+			tw.Row(gb.Metadata.Name, gb.Spec.RepoURL, branchOrDefault(gb.Spec.Branch), string(gb.Status.Phase), ageString(gb.Metadata.CreationTimestamp))
+		}
+		return tw.Flush()
 	}
 	return nil
+}
+
+// branchOrDefault mirrors GitBackupSpec.Branch's documented default ("main"
+// when empty) purely for display -- the server/controller apply the same
+// default independently.
+func branchOrDefault(branch string) string {
+	if branch == "" {
+		return "main"
+	}
+	return branch
 }
 
 // ageString mirrors kubectl's AGE column: a short relative duration, or

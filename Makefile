@@ -47,11 +47,7 @@ demo: demo-up
 	@echo "  $(BIN_DIR)/sentinelctl ask \"why did my payment fail for account 1234567890?\""
 	@echo "  $(BIN_DIR)/sentinelctl config get-contexts"
 	@echo "  $(BIN_DIR)/sentinelctl audit --tail 10"
-	@if [ -n "$$GEMINI_API_KEY" ]; then \
-		echo "  $(BIN_DIR)/sentinelctl use-provider demo-gemini   # real Gemini, via its OpenAI-compatible endpoint"; \
-	else \
-		echo "  (export GEMINI_API_KEY and re-run to also get a real demo-gemini provider)"; \
-	fi
+	@echo "  (add a real provider via the web UI: make demo-ui)"
 	@echo "Watch it happen live:  make demo-logs"
 	@echo "See PII masking:       make demo-trace-pii"
 	@echo "See MCP tokenize/detok:make demo-trace-mcp"
@@ -69,8 +65,8 @@ demo-apply:
 
 # demo-add-provider: apply one extra LLMProvider+Secret, driven entirely by
 # env vars, against an already-running `make demo-up` -- for testing
-# Sentinel against any real LLM beyond the bundled demo-llm/demo-gemini
-# ones. Required: SENTINEL_LLM_PROVIDER/MODEL/ENDPOINT/API_KEY. Optional
+# Sentinel against any real LLM beyond the bundled demo-llm one. Required:
+# SENTINEL_LLM_PROVIDER/MODEL/ENDPOINT/API_KEY. Optional
 # (defaults shown): SENTINEL_LLM_NAME (demo-$$SENTINEL_LLM_PROVIDER),
 # SENTINEL_LLM_METHOD (POST), SENTINEL_LLM_AUTH_TYPE (Bearer),
 # SENTINEL_LLM_AUTH_HEADER (Authorization), SENTINEL_LLM_TIMEOUT_SECONDS (60).

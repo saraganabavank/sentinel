@@ -155,6 +155,21 @@ func printDescribe(plural string, payload []byte) error {
 		fmt.Printf("Service Account: %s\n", pb.Spec.ServiceAccount)
 		fmt.Printf("Policy:          %s\n", pb.Spec.Policy)
 		printStatus(pb.Status)
+	case "gitbackups":
+		var gb resource.GitBackup
+		if err := json.Unmarshal(payload, &gb); err != nil {
+			return err
+		}
+		fmt.Printf("Name:              %s\n", gb.Metadata.Name)
+		fmt.Printf("API Version:       %s\n", gb.APIVersion)
+		fmt.Printf("Kind:              %s\n", gb.Kind)
+		fmt.Printf("Repo URL:          %s\n", gb.Spec.RepoURL)
+		fmt.Printf("Branch:            %s\n", branchOrDefault(gb.Spec.Branch))
+		fmt.Printf("Path:              %s\n", gb.Spec.Path)
+		fmt.Printf("Secret Ref:        %s\n", gb.Spec.SecretRef)
+		fmt.Printf("Sync Interval:     %ds\n", gb.Spec.SyncIntervalSeconds)
+		fmt.Printf("Include Secrets:   %v\n", gb.Spec.IncludeSecretsOrDefault())
+		printStatus(gb.Status)
 	}
 	return nil
 }

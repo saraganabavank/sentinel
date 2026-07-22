@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -25,6 +26,7 @@ import (
 	"github.com/saraganabavank/sentinel/internal/config"
 	"github.com/saraganabavank/sentinel/internal/controllers"
 	"github.com/saraganabavank/sentinel/internal/dataplane"
+	"github.com/saraganabavank/sentinel/internal/gitbackup"
 	"github.com/saraganabavank/sentinel/internal/llm"
 	"github.com/saraganabavank/sentinel/internal/masking"
 	"github.com/saraganabavank/sentinel/internal/mcp"
@@ -165,6 +167,26 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	}
 	typedStore := storage.NewTypedStore(storageClient)
 
+	if cfg.GitBackup.Enabled {
+		token, err := readGitBackupTokenFile(cfg.GitBackup.TokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("read git-backup token file: %w", err)
+		}
+		restored, err := gitbackup.RestoreIfEmpty(ctx, typedStore, gitbackup.RestoreOptions{
+			RepoURL:  cfg.GitBackup.RepoURL,
+			Branch:   cfg.GitBackup.Branch,
+			Path:     cfg.GitBackup.Path,
+			Username: cfg.GitBackup.Username,
+			Token:    token,
+		}, logger)
+		if err != nil {
+			return nil, fmt.Errorf("git-backup restore: %w", err)
+		}
+		if restored && logger != nil {
+			logger.Info("git-backup restore completed on empty startup", zap.String("repo", cfg.GitBackup.RepoURL))
+		}
+	}
+
 	// "default" stands in for the native (non-MCP) tool registry's implicit
 	// datasource: native tools are never tagged with a real datasource by
 	// the planner (only MCP-discovered tools are), so the permission engine
@@ -304,16 +326,17 @@ func Build(ctx context.Context, cfg config.Config) (*App, error) {
 	server := apiserver.NewHTTPServer(apiserver.Config{Address: cfg.Server.Address, UIDir: cfg.Server.UIDir, TLS: tlsConfig}, admissionChain, dataService, auditBus, typedStore, jwtManager, mcpRegistry, logger)
 
 	manager := controllers.NewManager(controllers.ManagerOptions{
-		Store:           typedStore,
-		ProviderCache:   providerCache,
-		DatasourceCache: datasourceCache,
-		MCPRegistry:     mcpRegistry,
-		PolicyEngine:    policyEngine,
-		Authorizer:      authorizer,
-		PIIEngine:       piiEngine,
-		NATSConn:        natsConn,
-		AuditSubject:    cfg.NATS.SubjectPrefix,
-		Logger:          logger,
+		Store:                typedStore,
+		ProviderCache:        providerCache,
+		DatasourceCache:      datasourceCache,
+		MCPRegistry:          mcpRegistry,
+		PolicyEngine:         policyEngine,
+		Authorizer:           authorizer,
+		PIIEngine:            piiEngine,
+		GitBackupWorkDirRoot: cfg.GitBackup.WorkDirRoot,
+		NATSConn:             natsConn,
+		AuditSubject:         cfg.NATS.SubjectPrefix,
+		Logger:               logger,
 	})
 	// The manager's lifetime is owned by the App, not by whatever context
 	// the caller passed into Build (main.go passes a signal-aware context,
@@ -404,6 +427,22 @@ func ensureServerCert(dir string, caCertPEM, caKeyPEM []byte, host string) (tls.
 		return tls.Certificate{}, fmt.Errorf("write %s: %w", keyPath, err)
 	}
 	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+// readGitBackupTokenFile reads cfg.GitBackup.TokenFile if set, trimmed of
+// surrounding whitespace/newline (the same forgiving convention as reading
+// a Kubernetes-style mounted secret file) -- an empty TokenFile is valid
+// too, meaning an unauthenticated restore (a public repo, or a local
+// file:// remote).
+func readGitBackupTokenFile(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 // seedDefaultPolicies writes the default policy set to etcd if a policy of

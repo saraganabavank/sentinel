@@ -173,6 +173,29 @@ func newResourceEndpoints(store *storage.TypedStore) []resourceEndpoint {
 			delete: store.DeletePIIPolicy,
 			watch:  watchClosure(store.WatchPIIPolicies),
 		},
+		{
+			plural: "gitbackups",
+			kind:   "GitBackup",
+			list:   func(ctx context.Context) (any, error) { return store.ListGitBackups(ctx) },
+			get:    func(ctx context.Context, name string) (any, error) { return store.GetGitBackup(ctx, name) },
+			apply: func(ctx context.Context, data []byte) (any, error) {
+				var peek struct {
+					Spec resource.GitBackupSpec `yaml:"spec"`
+				}
+				if err := yaml.Unmarshal(data, &peek); err != nil {
+					return nil, fmt.Errorf("decode resource: %w", err)
+				}
+				if peek.Spec.RepoURL == "" {
+					return nil, errors.New("spec.repoUrl is required")
+				}
+				return applyResource(ctx, data, store.GetGitBackup, store.PutGitBackup,
+					func(o *resource.GitBackup) string { return o.Metadata.Name },
+					func(o *resource.GitBackup) *resource.Status { return &o.Status },
+					func(o *resource.GitBackup) *resource.ObjectMeta { return &o.Metadata })
+			},
+			delete: store.DeleteGitBackup,
+			watch:  watchClosure(store.WatchGitBackups),
+		},
 	}
 }
 

@@ -179,6 +179,7 @@ func NewSentinelctlCommand() *cobra.Command {
 	root.AddCommand(NewCmdToken(config.Default()))
 	root.AddCommand(NewCmdServiceAccounts())
 	root.AddCommand(NewCmdConfig(factory))
+	root.AddCommand(NewCmdGitBackup())
 	return root
 }
 

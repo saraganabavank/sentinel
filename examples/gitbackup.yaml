@@ -1,0 +1,23 @@
+# Pairs with examples/gitbackup-secret.yaml (secretRef below). Once applied,
+# GitBackupController mirrors every other resource Kind (LLMProvider/
+# DataSource/Policy/PIIPolicy/ServiceAccount/PolicyBinding, plus this
+# GitBackup resource itself) as YAML into repoUrl on every change, and --
+# only at server bootstrap, when the store has zero GitBackup resources at
+# all (see --git-backup.enabled/--git-backup.repo-url on sentinel-server) --
+# is what a fresh, empty server restores from.
+#
+# includeSecrets defaults to true when omitted: restore is then fully
+# self-contained, but every LLMProvider/DataSource/git-token credential ends
+# up in this repo's git history permanently, even after later deletion from
+# the working tree. Set it to false below if that's not something you've
+# reviewed and accepted for this repo's access control/retention policy.
+apiVersion: sentinel.io/v1
+kind: GitBackup
+metadata:
+  name: primary-backup
+spec:
+  repoUrl: https://github.com/your-org/sentinel-backup.git
+  branch: main
+  secretRef: gitbackup-token
+  syncIntervalSeconds: 300
+  includeSecrets: true
